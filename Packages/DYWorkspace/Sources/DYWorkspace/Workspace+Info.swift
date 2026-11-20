@@ -21,6 +21,11 @@ public struct NodeSummary: Equatable, Sendable {
     public var ruleTitle: String?
     public var consequence: String?
     public var decision: Decision
+    /// Bytes of `bytes` that files outside this node also hold, so removing the node alone doesn't free them.
+    public var sharedBytes: UInt64 = 0
+
+    /// The note about shared space, or nil when it is too small to mention.
+    public var sharedNote: String? { SharedSpaceNote.text(size: bytes, shared: sharedBytes, isFolder: isDirectory) }
 }
 
 /// Read-only views of the model for the HUD, the preview pane and the ledger.
@@ -39,7 +44,7 @@ extension Workspace {
             isDirectory: tree.isDirectory(node),
             tier: SafetyTier(rawValue: reclaimReport?.nodeTier[Int(node)] ?? 0) ?? .unknown,
             ruleTitle: rule?.title, consequence: rule?.consequence,
-            decision: Decision(rawValue: resolved?.effective[Int(node)] ?? 0) ?? .none)
+            decision: Decision(rawValue: resolved?.effective[Int(node)] ?? 0) ?? .none, sharedBytes: tree.sharedBytes(node))
     }
 
     /// The preview pane's input for a node: metadata and, for a directory, its largest children.

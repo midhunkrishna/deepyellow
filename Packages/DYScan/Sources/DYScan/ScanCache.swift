@@ -14,7 +14,7 @@ public enum ScanCacheError: Error, Equatable {
 /// Layout: an 8-byte magic, a `UInt64` metadata length, the metadata as JSON, two `UInt64` counts (nodes, name bytes),
 /// then each `FileTreeColumns` array as raw native-endian bytes in declaration order.
 public enum ScanCache {
-    private static let magic: [UInt8] = Array("DYSCAN\u{0}\u{1}".utf8)
+    private static let magic: [UInt8] = Array("DYSCAN\u{0}\u{2}".utf8)
 
     /// Writes a tree atomically: a partial write never replaces an existing cache.
     public static func save(_ tree: FileTree, to url: URL) throws {

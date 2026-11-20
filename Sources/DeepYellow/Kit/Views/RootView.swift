@@ -208,6 +208,7 @@ struct ToolsRow: View {
                 .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.textPrimary)
                 .lineLimit(1).truncationMode(.middle)
             Text(Format.bytes(workspace.selectionBytes)).font(Theme.number(size: 11.5)).foregroundStyle(Theme.textSecondary)
+                .help(workspace.selectionSharedNote ?? "")
             ChipButton(title: "Keep", key: "k", tint: Theme.keep) { shell.perform(.mark(.keep)) }
             ChipButton(title: "Remove", key: "x", tint: Theme.remove) { shell.perform(.mark(.remove)) }
             ChipButton(title: "Later", key: "l", tint: Theme.later) { shell.perform(.mark(.later)) }
@@ -269,7 +270,7 @@ struct NoticeBar: View {
                 Text(text).font(.system(size: 11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
                 Spacer()
                 if workspace.scanPhase == .scanning { ChipButton(title: "Stop scan") { workspace.cancelScan() } }
-                else if workspace.reconciliation?.limitedByPermissions == true && !shell.isDemo {
+                else if let r = workspace.reconciliation, ScanNoticeText.offersFullDiskAccess(privacy: r.unreadablePrivacy), !shell.isDemo {
                     ChipButton(title: "Open Full Disk Access settings") { FullDiskAccess.openSettings() }
                 }
             }
@@ -287,8 +288,9 @@ struct NoticeBar: View {
             return "\(cached)Reading… \(Format.count(p?.files ?? 0)) files, \(Format.bytes(p?.bytes ?? 0))\(rate)"
         }
         if workspace.scanWasCancelled { return "The scan was stopped early. These totals are partial." }
-        if let r = workspace.reconciliation, r.limitedByPermissions || r.unreadableDirectories > 0 {
-            return "Partial: \(Format.count(r.unreadableDirectories)) folders could not be read, so real totals are higher than shown. Full Disk Access lets DeepYellow read them."
+        if let r = workspace.reconciliation,
+           let text = ScanNoticeText.unreadable(privacy: r.unreadablePrivacy, permissions: r.unreadablePermissions, other: r.unreadableOther) {
+            return text
         }
         return nil
     }
@@ -362,6 +364,9 @@ struct HUDCard: View {
                 Text(Format.bytes(summary.bytes)).font(Theme.number(size: 12, weight: .semibold)).foregroundStyle(Theme.textPrimary)
                 if let share = summary.shareOfParent { Text("\(share) of parent").font(.system(size: 11)).foregroundStyle(Theme.textSecondary) }
             }
+            if let note = summary.sharedNote {
+                Text(note).font(.system(size: 11)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
             Text("\(Format.count(summary.files)) files" + (summary.modified.map { " · modified \($0.formatted(.dateTime.year().month().day()))" } ?? ""))
                 .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
             if summary.tier != .unknown {
@@ -389,7 +394,7 @@ struct LedgerFooter: View {
                 HStack(spacing: 10) {
                     Text("LEDGER").font(Theme.mono(size: 10, weight: .semibold)).foregroundStyle(Theme.textMuted)
                     bar.frame(width: 230, height: 8)
-                    Text(summary).font(Theme.number(size: 11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    Text(summary).font(Theme.number(size: 11.5)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 }
             }
             .buttonStyle(.plain)
@@ -430,22 +435,23 @@ struct LedgerFooter: View {
     private var bar: some View {
         GeometryReader { proxy in
             let r = workspace.reconciliation
-            let total = Double(max(1, r?.volumeTotal ?? r?.scannedBytes ?? 1))
-            let width = proxy.size.width
-            let visible = width * Double(r?.visibleBytes ?? 0) / total
-            let hidden = width * Double(r?.hiddenBytes ?? 0) / total
-            let other = width * Double(max(0, r?.remainderBytes ?? 0)) / total
+            let layout = LedgerBarLayout(width: proxy.size.width, total: r?.volumeTotal ?? r?.scannedBytes ?? 1,
+                                         visible: r?.visibleBytes ?? 0, hidden: r?.hiddenBytes ?? 0,
+                                         remainder: r?.remainderBytes, staged: workspace.stagedBytes)
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 2).fill(Theme.background).overlay(RoundedRectangle(cornerRadius: 2).stroke(Theme.hairline))
                 HStack(spacing: 0) {
-                    Rectangle().fill(Theme.textSecondary).frame(width: visible)
-                    Rectangle().fill(Theme.textMuted).frame(width: hidden)
-                    Rectangle().fill(Theme.hairline).frame(width: other)
+                    Rectangle().fill(Theme.textSecondary).frame(width: layout.visible)
+                    Rectangle().fill(Theme.textMuted).frame(width: layout.hidden)
+                    Rectangle().fill(Theme.hairline).frame(width: layout.remainder)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 2))
-                let staged = min(visible, width * Double(workspace.stagedBytes) / total)
-                if staged > 0 { Hatch(spacing: 4).frame(width: max(3, staged)).offset(x: max(0, visible - staged)).clipped() }
+                .frame(width: proxy.size.width, alignment: .leading)
+                if layout.staged > 0 {
+                    Hatch(spacing: 4).frame(width: max(3, layout.staged)).offset(x: max(0, layout.visible - layout.staged))
+                }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: 2))
         }
     }
 }

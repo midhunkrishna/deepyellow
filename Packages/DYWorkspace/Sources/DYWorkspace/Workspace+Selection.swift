@@ -61,6 +61,7 @@ extension Workspace {
         guard let tree else {
             selectedNodes = []
             selectionBytes = 0
+            selectionSharedNote = nil
             return
         }
         let nodes = selectionPaths.compactMap { tree.find(path: $0) }.sorted()
@@ -77,5 +78,6 @@ extension Workspace {
         }
         selectedNodes = nodes
         selectionBytes = bytes
+        selectionSharedNote = nodes.count == 1 ? summary(for: nodes[0])?.sharedNote : nil
     }
 }

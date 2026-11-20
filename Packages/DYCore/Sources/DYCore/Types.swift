@@ -119,11 +119,20 @@ public struct ScanMeta: Sendable, Codable, Equatable {
     public var limitedByPermissions: Bool
     public var hardlinkBytesSaved: UInt64
     public var cloneBytesSaved: UInt64
+    /// Bytes counted in `allocated` that files share with other files (partly changed clones), so they are counted in each file.
+    public var sharedBytes: UInt64
+    /// Directories macOS privacy protection refused to open (`EPERM`). Full Disk Access can fix these.
+    public var unreadablePrivacy: Int
+    /// Directories refused for ownership or mode bits (`EACCES`). No macOS setting changes these.
+    public var unreadablePermissions: Int
+    /// Directories that failed for any other reason.
+    public var unreadableOther: Int
 
     /// Creates scan metadata with zeroed counters.
     public init(rootPath: String, scannedAt: Date = Date(), duration: TimeInterval = 0,
                 unreadableDirectories: Int = 0, limitedByPermissions: Bool = false,
-                hardlinkBytesSaved: UInt64 = 0, cloneBytesSaved: UInt64 = 0) {
+                hardlinkBytesSaved: UInt64 = 0, cloneBytesSaved: UInt64 = 0, sharedBytes: UInt64 = 0,
+                unreadablePrivacy: Int = 0, unreadablePermissions: Int = 0, unreadableOther: Int = 0) {
         self.rootPath = rootPath
         self.scannedAt = scannedAt
         self.duration = duration
@@ -131,5 +140,9 @@ public struct ScanMeta: Sendable, Codable, Equatable {
         self.limitedByPermissions = limitedByPermissions
         self.hardlinkBytesSaved = hardlinkBytesSaved
         self.cloneBytesSaved = cloneBytesSaved
+        self.sharedBytes = sharedBytes
+        self.unreadablePrivacy = unreadablePrivacy
+        self.unreadablePermissions = unreadablePermissions
+        self.unreadableOther = unreadableOther
     }
 }

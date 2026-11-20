@@ -71,7 +71,9 @@ The bar along the bottom is a single account of the whole volume, split into vis
 Click it for the reconciliation, which explains why DeepYellow's numbers can differ from Finder's:
 
 - **Logical against allocated size.** A file's size and the space it occupies differ. DeepYellow measures allocated space by default.
-- **Hard links and clones.** Space shared by hard links or APFS clones is counted once.
+- **Hard links and whole clones.** A hard link, or an APFS clone that still shares every block with its original, is counted once.
+- **Partly changed clones.** Once you change part of a clone, the two files still share the blocks you didn't touch, and each file is counted in full. The Ledger shows that total as "Shared by partly changed clones". Select an item that has at least 100 MB shared, and at least 1% of its size, and the app says how much is shared and how much removing it alone frees. For a folder it says "at least", because blocks shared only between files inside the folder are freed too. `is:shared` finds these files.
+- **Counted more than once.** When the scan holds more than the volume reports as used, the Ledger shows the difference as "Counted more than once". It comes from files that share blocks. The scan's totals are not reduced by it.
 - **Snapshots and purgeable space** that macOS reports separately.
 - **A labeled remainder.** Whatever cannot be attributed is shown as such, not hidden.
 
@@ -81,7 +83,7 @@ Ignore rules remove things from views but never from the accounting. The Ledger 
 
 ## Full Disk Access
 
-macOS protects parts of your disk from every app until you allow it. DeepYellow works without Full Disk Access, but a scan then cannot read some folders. It counts them, shows how many, and tells you at the start, rather than drawing them as empty.
+macOS protects parts of your disk from every app until you allow it. DeepYellow works without Full Disk Access, but a scan then cannot read some folders. It counts them, shows how many, and tells you at the start, rather than drawing them as empty. It also says why: folders owned by the system or another user, which no setting changes, are counted apart from folders macOS privacy settings block, which Full Disk Access can open. The settings button appears only when the second kind exists. `is:unreadable` lists the folders.
 
 To grant it, see [Install: Full Disk Access](install.md#full-disk-access), including the note that an update of an ad-hoc signed build may need the permission granted again.
 

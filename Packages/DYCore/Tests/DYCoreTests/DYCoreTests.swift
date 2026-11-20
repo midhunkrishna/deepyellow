@@ -161,3 +161,29 @@ final class FileKindClassifierTests: XCTestCase {
 private extension FileTree {
     func childCount(of id: NodeID) -> Int { children(id).count }
 }
+
+final class SharedSpaceTests: XCTestCase {
+    /// Shared bytes are allocated minus private, summed up the tree.
+    func testSharedBytesRollUp() {
+        let builder = TreeBuilder(rootPath: "/t")
+        let dir = builder.add(parent: 0, name: "d", record: NodeRecord(flags: .directory))
+        let file = builder.add(parent: dir, name: "f", record: NodeRecord(allocated: 1000, privateBytes: 300, flags: .mayShareBlocks))
+        builder.add(parent: dir, name: "g", record: NodeRecord(allocated: 500))
+        let tree = builder.freeze()
+        XCTAssertEqual(tree.sharedBytes(0), 700)
+        XCTAssertEqual(tree.sharedBytes(tree.find(path: "/t/d")!), 700)
+        XCTAssertEqual(tree.sharedBytes(tree.find(path: "/t/d/f")!), 700)
+        XCTAssertEqual(tree.sharedBytes(tree.find(path: "/t/d/g")!), 0)
+        _ = file
+    }
+
+    /// The note appears only for at least 1% and at least 100 MB, and a folder says "at least".
+    func testNoteThresholdsAndWording() {
+        let gb: UInt64 = 1_000_000_000
+        XCTAssertNil(SharedSpaceNote.text(size: gb, shared: 50_000_000, isFolder: false))
+        XCTAssertNil(SharedSpaceNote.text(size: 100 * gb, shared: 500_000_000, isFolder: false))
+        let file = SharedSpaceNote.text(size: 2 * gb, shared: gb, isFolder: false)
+        XCTAssertEqual(file, "\(Format.bytes(2 * gb)), of which \(Format.bytes(gb)) is shared with other files. Removing this alone frees about \(Format.bytes(gb)).")
+        XCTAssertTrue(SharedSpaceNote.text(size: 2 * gb, shared: gb, isFolder: true)!.contains("frees at least"))
+    }
+}

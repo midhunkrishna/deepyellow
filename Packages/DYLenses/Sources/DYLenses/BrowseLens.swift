@@ -116,6 +116,7 @@ struct BrowseRow: View {
             Spacer(minLength: 0)
             DecisionTag(decision: decision)
             Text(Format.bytes(lens.size[Int(node)])).font(Theme.number(size: 12)).foregroundStyle(Theme.textSecondary)
+                .help(SharedSpaceNote.text(size: lens.size[Int(node)], shared: tree.sharedBytes(node), isFolder: isFolder) ?? "")
             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Theme.textMuted).opacity(isFolder ? 1 : 0)
         }

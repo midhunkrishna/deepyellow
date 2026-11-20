@@ -60,6 +60,9 @@ public final class TreeBuilder {
     /// The running total of allocated bytes under the root.
     public var totalAllocated: UInt64 { allocated[0] }
 
+    /// The running total of private bytes under the root.
+    public var totalPrivate: UInt64 { privateBytes[0] }
+
     /// The running total of files under the root.
     public var totalFiles: UInt32 { fileCount[0] }
 

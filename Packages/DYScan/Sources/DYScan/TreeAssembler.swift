@@ -9,6 +9,9 @@ final class TreeAssembler {
     private(set) var unreadable = 0
     private(set) var skippedDirectories = 0
     private(set) var permissionDenied = false
+    private(set) var unreadablePrivacy = 0
+    private(set) var unreadablePermissions = 0
+    private(set) var unreadableOther = 0
     private(set) var hardlinkBytesSaved: UInt64 = 0
     private(set) var cloneBytesSaved: UInt64 = 0
     private(set) var currentPath: [UInt8] = []
@@ -66,16 +69,33 @@ final class TreeAssembler {
     /// Flags a directory that could not be opened, except one that vanished mid-scan.
     private func recordOpenFailure(_ batch: DirectoryBatch, node: NodeID) {
         guard batch.openError != ENOENT || node == 0 else { return }
-        builder.insertFlags(.unreadable, on: node)
-        unreadable += 1
-        if batch.openError == EPERM { permissionDenied = true }
+        recordUnreadable(node: node, errorCode: batch.openError)
     }
 
     /// Flags a directory whose listing failed part-way, so its size is known to be incomplete.
     private func recordListFailure(_ batch: DirectoryBatch, node: NodeID) {
+        recordUnreadable(node: node, errorCode: batch.listError)
+    }
+
+    /// Marks a directory unreadable and counts it under the reason its `errno` gives.
+    private func recordUnreadable(node: NodeID, errorCode: Int32) {
         builder.insertFlags(.unreadable, on: node)
         unreadable += 1
-        if batch.listError == EPERM { permissionDenied = true }
+        switch UnreadableReason(errno: errorCode) {
+        case .privacy: unreadablePrivacy += 1; permissionDenied = true
+        case .permissions: unreadablePermissions += 1
+        case .other: unreadableOther += 1
+        }
+    }
+
+    /// The scan's metadata as of now: counters, savings and shared bytes.
+    func makeMeta(rootPath: String, duration: TimeInterval) -> ScanMeta {
+        let allocated = builder.totalAllocated, own = builder.totalPrivate
+        return ScanMeta(rootPath: rootPath, scannedAt: Date(), duration: duration,
+                        unreadableDirectories: unreadable, limitedByPermissions: permissionDenied,
+                        hardlinkBytesSaved: hardlinkBytesSaved, cloneBytesSaved: cloneBytesSaved,
+                        sharedBytes: allocated > own ? allocated - own : 0, unreadablePrivacy: unreadablePrivacy,
+                        unreadablePermissions: unreadablePermissions, unreadableOther: unreadableOther)
     }
 
     /// Adds every entry with rollups deferred, then applies one rollup for the whole directory.
@@ -147,5 +167,23 @@ final class TreeAssembler {
         NodeRecord(allocated: entry.allocated, logical: entry.logical, privateBytes: entry.privateBytes,
                    modified: entry.modified, accessed: entry.accessed, flags: entry.flags, kind: entry.kind,
                    inode: entry.fileID)
+    }
+}
+
+/// Why a directory could not be read, judged from the `errno` of the failed call.
+enum UnreadableReason: Equatable {
+    /// `EPERM`: macOS privacy protection. Full Disk Access can lift it.
+    case privacy
+    /// `EACCES`: ownership or mode bits. No macOS setting changes it.
+    case permissions
+    case other
+
+    /// Classifies an `errno` value.
+    init(errno code: Int32) {
+        switch code {
+        case EPERM: self = .privacy
+        case EACCES: self = .permissions
+        default: self = .other
+        }
     }
 }

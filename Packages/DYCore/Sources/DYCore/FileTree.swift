@@ -60,6 +60,15 @@ public final class FileTree: @unchecked Sendable {
     /// Bytes that deleting this node would free immediately. A lower bound when blocks are shared.
     @inline(__always) public func privateBytes(_ id: NodeID) -> UInt64 { columns.privateBytes[Int(id)] }
 
+    /// Bytes in `allocated` that this node's files share with other files, which a delete of this node alone doesn't free.
+    ///
+    /// For a file that may share blocks, `allocated - privateBytes`; a directory sums its files. Zero when private
+    /// sizes weren't measured, because those files carry `privateBytes == allocated`.
+    @inline(__always) public func sharedBytes(_ id: NodeID) -> UInt64 {
+        let total = columns.allocated[Int(id)], own = columns.privateBytes[Int(id)]
+        return total > own ? total - own : 0
+    }
+
     /// Number of files in the subtree. A file reports 1.
     @inline(__always) public func fileCount(_ id: NodeID) -> UInt32 { columns.fileCount[Int(id)] }
 

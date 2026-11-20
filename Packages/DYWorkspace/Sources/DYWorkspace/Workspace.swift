@@ -110,6 +110,8 @@ public final class Workspace {
     public internal(set) var selectionCount = 0
     /// Bytes under the selection, counting each byte once even when a folder and its contents are both selected.
     public internal(set) var selectionBytes: UInt64 = 0
+    /// The note about shared space for a single selected item, or nil.
+    public internal(set) var selectionSharedNote: String?
     /// The path last clicked, which the preview shows.
     public internal(set) var primarySelectionPath: String?
 
