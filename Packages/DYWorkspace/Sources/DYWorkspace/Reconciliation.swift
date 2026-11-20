@@ -87,17 +87,25 @@ public struct Reconciliation: Equatable, Sendable {
             cloneBytesSaved: sample?.cloneBytesSaved ?? meta.cloneBytesSaved,
             sharedBytes: meta.sharedBytes,
             countedMoreThanOnceBytes: countedMoreThanOnce(remainder: remainder),
-            unreadableDirectories: sample?.unreadableDirectories ?? meta.unreadableDirectories,
+            unreadableDirectories: split.privacy + split.permissions + split.other,
             unreadablePrivacy: split.privacy, unreadablePermissions: split.permissions, unreadableOther: split.other,
             limitedByPermissions: meta.limitedByPermissions, scannedBytes: scanned,
             volumeTotal: volumeInfo?.total, volumeAvailable: volumeInfo?.available,
             remainderBytes: remainder, remainderLabel: label, usesSampleValues: sample != nil)
     }
 
-    /// The unreadable-by-reason counts. A sample's total has no reasons, so it is shown as "other".
+    /// The unreadable-by-reason counts, always adding up to the total shown. A total with no matching reasons, such as a
+    /// sample's, appears as "other".
     private static func unreadableSplit(sample: SampleLedger?, meta: ScanMeta) -> (privacy: Int, permissions: Int, other: Int) {
         if let sample { return (0, 0, sample.unreadableDirectories) }
-        return (meta.unreadablePrivacy, meta.unreadablePermissions, meta.unreadableOther)
+        return normalizedSplit(total: meta.unreadableDirectories, privacy: meta.unreadablePrivacy,
+                               permissions: meta.unreadablePermissions, other: meta.unreadableOther)
+    }
+
+    /// Makes the three reasons add up to the total: whatever the reasons don't cover goes to "other".
+    static func normalizedSplit(total: Int, privacy: Int, permissions: Int, other: Int) -> (privacy: Int, permissions: Int, other: Int) {
+        let privacy = max(0, privacy), permissions = max(0, permissions)
+        return (privacy, permissions, max(0, total - privacy - permissions, other))
     }
 
     /// How far the scan overshoots the volume's used space, given the remainder. Zero when the remainder is positive or unknown.

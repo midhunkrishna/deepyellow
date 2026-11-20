@@ -184,7 +184,7 @@ struct LedgerSheet: View {
                     line("Unreadable folders", r.unreadableDirectories == 0 ? "none" : Format.count(r.unreadableDirectories))
                     if r.unreadableDirectories > 0 {
                         if r.unreadablePermissions > 0 { line("   Owned by the system or another user", Format.count(r.unreadablePermissions), dim: true) }
-                        if r.unreadablePrivacy > 0 { line("   Blocked by macOS privacy settings", Format.count(r.unreadablePrivacy), dim: true) }
+                        if r.unreadablePrivacy > 0 { line("   " + ScanNoticeText.privacyRowLabel(fullDiskAccessGranted: shell.fullDiskAccess == .granted), Format.count(r.unreadablePrivacy), dim: true) }
                         if r.unreadableOther > 0 { line("   Failed for another reason", Format.count(r.unreadableOther), dim: true) }
                     }
                     if let total = r.volumeTotal {

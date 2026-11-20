@@ -6,16 +6,19 @@ final class TreeAssembler {
     let builder: TreeBuilder
     private(set) var files = 0
     private(set) var directories = 1
-    private(set) var unreadable = 0
     private(set) var skippedDirectories = 0
     private(set) var permissionDenied = false
     private(set) var unreadablePrivacy = 0
     private(set) var unreadablePermissions = 0
     private(set) var unreadableOther = 0
+    /// Every unreadable directory, always the sum of the three reasons.
+    var unreadable: Int { unreadablePrivacy + unreadablePermissions + unreadableOther }
     private(set) var hardlinkBytesSaved: UInt64 = 0
     private(set) var cloneBytesSaved: UInt64 = 0
     private(set) var currentPath: [UInt8] = []
 
+    /// Directories already counted as unreadable, so one that fails in both passes of a merged scan counts once.
+    private var countedUnreadable = Set<NodeID>()
     private var links = LinkDeduper()
     private let packages = PackageExtensions()
     /// Per directory, the names an earlier pass created: a directory's node, or `noNode` for anything else.
@@ -80,7 +83,7 @@ final class TreeAssembler {
     /// Marks a directory unreadable and counts it under the reason its `errno` gives.
     private func recordUnreadable(node: NodeID, errorCode: Int32) {
         builder.insertFlags(.unreadable, on: node)
-        unreadable += 1
+        guard countedUnreadable.insert(node).inserted else { return }
         switch UnreadableReason(errno: errorCode) {
         case .privacy: unreadablePrivacy += 1; permissionDenied = true
         case .permissions: unreadablePermissions += 1

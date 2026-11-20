@@ -270,7 +270,7 @@ struct NoticeBar: View {
                 Text(text).font(.system(size: 11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
                 Spacer()
                 if workspace.scanPhase == .scanning { ChipButton(title: "Stop scan") { workspace.cancelScan() } }
-                else if let r = workspace.reconciliation, ScanNoticeText.offersFullDiskAccess(privacy: r.unreadablePrivacy), !shell.isDemo {
+                else if let r = workspace.reconciliation, ScanNoticeText.offersFullDiskAccess(privacy: r.unreadablePrivacy, fullDiskAccessGranted: shell.fullDiskAccess == .granted), !shell.isDemo {
                     ChipButton(title: "Open Full Disk Access settings") { FullDiskAccess.openSettings() }
                 }
             }
@@ -289,7 +289,8 @@ struct NoticeBar: View {
         }
         if workspace.scanWasCancelled { return "The scan was stopped early. These totals are partial." }
         if let r = workspace.reconciliation,
-           let text = ScanNoticeText.unreadable(privacy: r.unreadablePrivacy, permissions: r.unreadablePermissions, other: r.unreadableOther) {
+           let text = ScanNoticeText.unreadable(privacy: r.unreadablePrivacy, permissions: r.unreadablePermissions, other: r.unreadableOther,
+                                           fullDiskAccessGranted: shell.fullDiskAccess == .granted) {
             return text
         }
         return nil
