@@ -21,11 +21,16 @@ public struct NodeSummary: Equatable, Sendable {
     public var ruleTitle: String?
     public var consequence: String?
     public var decision: Decision
-    /// Bytes of `bytes` that files outside this node also hold, so removing the node alone doesn't free them.
-    public var sharedBytes: UInt64 = 0
+    /// The size before shared blocks were counted once, and what removing the node alone frees.
+    public var diskBytes: UInt64 = 0
+    public var privateBytes: UInt64 = 0
+    /// Whether sizes already count shared blocks once.
+    public var sharingState: SharedSpaceNote.State = .unavailable
 
-    /// The note about shared space, or nil when it is too small to mention.
-    public var sharedNote: String? { SharedSpaceNote.text(size: bytes, shared: sharedBytes, isFolder: isDirectory) }
+    /// The note about shared blocks, or nil when sharing is too small to mention.
+    public var sharedNote: String? {
+        SharedSpaceNote.text(size: bytes, diskBytes: diskBytes, privateBytes: privateBytes, isFolder: isDirectory, state: sharingState)
+    }
 }
 
 /// Read-only views of the model for the HUD, the preview pane and the ledger.
@@ -44,7 +49,15 @@ extension Workspace {
             isDirectory: tree.isDirectory(node),
             tier: SafetyTier(rawValue: reclaimReport?.nodeTier[Int(node)] ?? 0) ?? .unknown,
             ruleTitle: rule?.title, consequence: rule?.consequence,
-            decision: Decision(rawValue: resolved?.effective[Int(node)] ?? 0) ?? .none, sharedBytes: tree.sharedBytes(node))
+            decision: Decision(rawValue: resolved?.effective[Int(node)] ?? 0) ?? .none, diskBytes: tree.diskBytes(node),
+            privateBytes: tree.privateBytes(node), sharingState: sharingState)
+    }
+
+    /// Whether sizes count shared blocks once, are being counted now, or won't be.
+    public var sharingState: SharedSpaceNote.State {
+        if tree?.meta.sharedBlocksCounted == true { return .counted }
+        if case .running? = analysis[.sharedBlocks] { return .counting }
+        return .unavailable
     }
 
     /// The preview pane's input for a node: metadata and, for a directory, its largest children.

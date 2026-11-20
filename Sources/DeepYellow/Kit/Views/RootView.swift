@@ -288,6 +288,9 @@ struct NoticeBar: View {
             return "\(cached)Reading… \(Format.count(p?.files ?? 0)) files, \(Format.bytes(p?.bytes ?? 0))\(rate)"
         }
         if workspace.scanWasCancelled { return "The scan was stopped early. These totals are partial." }
+        if case .running(let fraction)? = workspace.analysis[.sharedBlocks] {
+            return AnalysisStage.sharedBlocks.title + (fraction.map { " · \(Int($0 * 100))%" } ?? "")
+        }
         if let r = workspace.reconciliation,
            let text = ScanNoticeText.unreadable(privacy: r.unreadablePrivacy, permissions: r.unreadablePermissions, other: r.unreadableOther,
                                            fullDiskAccessGranted: shell.fullDiskAccess == .granted) {

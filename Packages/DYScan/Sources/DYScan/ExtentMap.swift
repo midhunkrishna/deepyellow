@@ -9,6 +9,13 @@ public struct PhysicalExtent: Sendable, Equatable {
     public var offset: UInt64
     /// Length in bytes.
     public var length: UInt64
+
+    /// Creates an extent.
+    public init(device: Int32, offset: UInt64, length: UInt64) {
+        self.device = device
+        self.offset = offset
+        self.length = length
+    }
 }
 
 /// Reads a file's physical extents from the kernel. Read-only.

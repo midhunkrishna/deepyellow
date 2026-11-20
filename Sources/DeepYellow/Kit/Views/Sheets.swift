@@ -175,8 +175,11 @@ struct LedgerSheet: View {
                     if r.removedThisSessionBytes > 0 { line("Moved to Trash this session", Format.bytes(r.removedThisSessionBytes)) }
                     Divider().overlay(Theme.hairline)
                     line("Hard links and whole clones: counted once", "saves \(Format.bytes(r.hardlinkBytesSaved + r.cloneBytesSaved))")
-                    if r.sharedBytes > 0 { line("Shared by partly changed clones", "\(Format.bytes(r.sharedBytes)), counted in each file") }
-                    if r.countedMoreThanOnceBytes > 0 {
+                    if r.sharedBlocksCounted {
+                        if r.sharedSavedBytes > 0 {
+                            line("Shared blocks counted once", "saves \(Format.bytes(r.sharedSavedBytes)) against Finder's figure")
+                        }
+                    } else if r.countedMoreThanOnceBytes > 0 {
                         line("Counted more than once", Format.bytes(r.countedMoreThanOnceBytes))
                         Text("The scan holds more than the volume reports as used because files that share blocks are each counted in full.")
                             .font(.system(size: 11)).foregroundStyle(Theme.textMuted).frame(maxWidth: .infinity, alignment: .leading)

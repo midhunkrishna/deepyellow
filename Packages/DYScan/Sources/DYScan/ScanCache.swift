@@ -14,7 +14,7 @@ public enum ScanCacheError: Error, Equatable {
 /// Layout: an 8-byte magic, a `UInt64` metadata length, the metadata as JSON, two `UInt64` counts (nodes, name bytes),
 /// then each `FileTreeColumns` array as raw native-endian bytes in declaration order.
 public enum ScanCache {
-    private static let magic: [UInt8] = Array("DYSCAN\u{0}\u{2}".utf8)
+    private static let magic: [UInt8] = Array("DYSCAN\u{0}\u{3}".utf8)
 
     /// Writes a tree atomically: a partial write never replaces an existing cache.
     public static func save(_ tree: FileTree, to url: URL) throws {
@@ -76,7 +76,7 @@ public enum ScanCache {
 
     private static func writeColumns(_ c: FileTreeColumns, to handle: FileHandle) throws {
         try write(c.parent, to: handle); try write(c.firstChild, to: handle); try write(c.childCount, to: handle)
-        try write(c.allocated, to: handle); try write(c.logical, to: handle); try write(c.privateBytes, to: handle)
+        try write(c.allocated, to: handle); try write(c.diskBytes.isEmpty ? c.allocated : c.diskBytes, to: handle); try write(c.logical, to: handle); try write(c.privateBytes, to: handle)
         try write(c.fileCount, to: handle); try write(c.modified, to: handle); try write(c.accessed, to: handle)
         try write(c.flags, to: handle); try write(c.kind, to: handle); try write(c.inode, to: handle)
         try write(c.nameOffset, to: handle); try write(c.nameLength, to: handle); try write(c.nameBytes, to: handle)
@@ -100,7 +100,7 @@ public enum ScanCache {
         var c = FileTreeColumns()
         c.parent = try r.takeArray(Int32.self, n); c.firstChild = try r.takeArray(Int32.self, n)
         c.childCount = try r.takeArray(Int32.self, n); c.allocated = try r.takeArray(UInt64.self, n)
-        c.logical = try r.takeArray(UInt64.self, n); c.privateBytes = try r.takeArray(UInt64.self, n)
+        c.diskBytes = try r.takeArray(UInt64.self, n); c.logical = try r.takeArray(UInt64.self, n); c.privateBytes = try r.takeArray(UInt64.self, n)
         c.fileCount = try r.takeArray(UInt32.self, n); c.modified = try r.takeArray(Int32.self, n)
         c.accessed = try r.takeArray(Int32.self, n); c.flags = try r.takeArray(UInt16.self, n)
         c.kind = try r.takeArray(UInt8.self, n); c.inode = try r.takeArray(UInt64.self, n)

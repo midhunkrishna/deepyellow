@@ -4,13 +4,16 @@ import Foundation
 ///
 /// Invariants, established by `TreeBuilder.freeze` and relied on everywhere:
 /// - Nodes are in breadth-first order, so `parent[i] < i` for all `i > 0`.
-/// - A node's children are contiguous, starting at `firstChild`, and sorted by `allocated` descending.
+/// - A node's children are contiguous, starting at `firstChild`, and sorted by `diskBytes` (the size at scan time) descending.
+///   Once shared blocks are counted once, `allocated` may not be in that order.
 /// - Directory `allocated`, `logical`, `privateBytes` and `fileCount` are subtree totals.
 public struct FileTreeColumns: Sendable {
     public var parent: [Int32] = []
     public var firstChild: [Int32] = []
     public var childCount: [Int32] = []
     public var allocated: [UInt64] = []
+    /// What the disk reports for each node before shared blocks are counted once, or empty when `allocated` is that figure.
+    public var diskBytes: [UInt64] = []
     public var logical: [UInt64] = []
     public var privateBytes: [UInt64] = []
     public var fileCount: [UInt32] = []
@@ -45,13 +48,13 @@ public final class FileTree: @unchecked Sendable {
     /// The parent of a node, or `noNode` for the root.
     @inline(__always) public func parent(_ id: NodeID) -> NodeID { columns.parent[Int(id)] }
 
-    /// The ids of a node's children, sorted by `allocated` descending.
+    /// The ids of a node's children, sorted by `diskBytes` descending (not necessarily by `allocated` after shared blocks are counted).
     @inline(__always) public func children(_ id: NodeID) -> Range<NodeID> {
         let first = columns.firstChild[Int(id)]
         return first < 0 ? 0..<0 : first..<(first + columns.childCount[Int(id)])
     }
 
-    /// Bytes on disk after dedupe. For a directory, the subtree total.
+    /// Bytes on disk after dedupe, with shared blocks counted once once the sizing stage has run. For a directory, the subtree total.
     @inline(__always) public func allocated(_ id: NodeID) -> UInt64 { columns.allocated[Int(id)] }
 
     /// Finder-style logical bytes. For a directory, the subtree total.
@@ -60,12 +63,17 @@ public final class FileTree: @unchecked Sendable {
     /// Bytes that deleting this node would free immediately. A lower bound when blocks are shared.
     @inline(__always) public func privateBytes(_ id: NodeID) -> UInt64 { columns.privateBytes[Int(id)] }
 
-    /// Bytes in `allocated` that this node's files share with other files, which a delete of this node alone doesn't free.
+    /// The size before shared blocks were counted once, which is what Finder adds up. Equals `allocated` until then.
+    @inline(__always) public func diskBytes(_ id: NodeID) -> UInt64 {
+        columns.diskBytes.isEmpty ? columns.allocated[Int(id)] : columns.diskBytes[Int(id)]
+    }
+
+    /// Bytes of `diskBytes` that this node's files may share with other files, which removing this node alone doesn't free.
     ///
-    /// For a file that may share blocks, `allocated - privateBytes`; a directory sums its files. Zero when private
-    /// sizes weren't measured, because those files carry `privateBytes == allocated`.
+    /// For a file that may share blocks, `diskBytes - privateBytes`; a directory sums its files. Zero when private
+    /// sizes weren't measured, because those files carry `privateBytes == diskBytes`.
     @inline(__always) public func sharedBytes(_ id: NodeID) -> UInt64 {
-        let total = columns.allocated[Int(id)], own = columns.privateBytes[Int(id)]
+        let total = diskBytes(id), own = columns.privateBytes[Int(id)]
         return total > own ? total - own : 0
     }
 

@@ -33,8 +33,12 @@ public struct Reconciliation: Equatable, Sendable {
     public var cloneBytesSaved: UInt64
     /// Bytes counted in more than one file because partly changed clones share blocks. Counted in each file.
     public var sharedBytes: UInt64
-    /// How much the scan holds beyond the volume's used space. Zero when it holds less. These bytes were counted more
-    /// than once because files share blocks.
+    /// Bytes saved by counting each shared block once: Finder's total minus the scanned total. Zero until `sharedBlocksCounted`.
+    public var sharedSavedBytes: UInt64
+    /// True once sizes count shared blocks once. False while the stage runs, and if it was cancelled.
+    public var sharedBlocksCounted: Bool
+    /// How much the scan holds beyond the volume's used space. Zero when it holds less. Until `sharedBlocksCounted`, these
+    /// bytes were counted more than once because files share blocks.
     public var countedMoreThanOnceBytes: UInt64
     public var unreadableDirectories: Int
     /// Unreadable directories by reason: blocked by macOS privacy settings, refused by ownership or mode bits, or other.
@@ -85,7 +89,7 @@ public struct Reconciliation: Equatable, Sendable {
             filteredBytes: lens.filteredBytes, filteredFiles: lens.filteredFiles, removedThisSessionBytes: lens.removedBytes,
             hardlinkBytesSaved: sample?.hardlinkBytesSaved ?? meta.hardlinkBytesSaved,
             cloneBytesSaved: sample?.cloneBytesSaved ?? meta.cloneBytesSaved,
-            sharedBytes: meta.sharedBytes,
+            sharedBytes: meta.sharedBytes, sharedSavedBytes: meta.sharedSavedBytes, sharedBlocksCounted: meta.sharedBlocksCounted,
             countedMoreThanOnceBytes: countedMoreThanOnce(remainder: remainder),
             unreadableDirectories: split.privacy + split.permissions + split.other,
             unreadablePrivacy: split.privacy, unreadablePermissions: split.permissions, unreadableOther: split.other,

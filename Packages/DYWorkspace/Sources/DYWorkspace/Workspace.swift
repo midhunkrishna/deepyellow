@@ -28,7 +28,18 @@ public enum LensKind: String, CaseIterable, Sendable {
 
 /// The slow, cancellable analyses that run after a scan.
 public enum AnalysisStage: String, CaseIterable, Sendable {
-    case reclaim, ownership, kinds, duplicates
+    case sharedBlocks, reclaim, ownership, kinds, duplicates
+
+    /// The words shown while the stage runs.
+    public var title: String {
+        switch self {
+        case .sharedBlocks: "Counting shared blocks once"
+        case .reclaim: "Finding what can be reclaimed"
+        case .ownership: "Finding who owns each folder"
+        case .kinds: "Reading file types"
+        case .duplicates: "Searching for duplicates"
+        }
+    }
 }
 
 /// What one analysis is doing. `fraction` is nil when the stage can't say how far along it is.

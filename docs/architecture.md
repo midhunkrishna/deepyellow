@@ -24,6 +24,8 @@ There is no network code in any module. The only way a file is ever moved is thr
 
 A scan produces one flat, columnar tree: parallel arrays for size, file count, timestamps, kind and flags, indexed by a node number. A million-node tree is then a handful of arrays rather than a million objects, which is what keeps scanning, queries and the map fast on millions of nodes. A `TreeLens` is a filtered view of that tree, so a query or a hide rule can change every lens without copying anything.
 
+After the scan, a background stage (`DYScan.SharedBlockAttributor`) reads the physical extents of files that may share blocks and gives each shared block to the first file that holds it. `FileTree.replacingSizes` then swaps the tree's sizes for these attributed sizes, keeps Finder's figure in a `diskBytes` column, and re-sorts siblings, so node ids change before the other analyses start. The cache stores both columns.
+
 ## Scanning
 
 The scanner reads directories in bulk with `getattrlistbulk`, with several workers feeding a single thread that owns the tree builder. The accounting follows macOS rules rather than adding up file sizes:

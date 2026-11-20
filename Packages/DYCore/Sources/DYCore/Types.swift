@@ -121,6 +121,12 @@ public struct ScanMeta: Sendable, Codable, Equatable {
     public var cloneBytesSaved: UInt64
     /// Bytes counted in `allocated` that files share with other files (partly changed clones), so they are counted in each file.
     public var sharedBytes: UInt64
+    /// Bytes the sizing stage removed by counting each shared block once: Finder's total minus the attributed total.
+    public var sharedSavedBytes: UInt64 = 0
+    /// True once sizes count shared blocks once. False until the stage finishes, and if it was cancelled.
+    public var sharedBlocksCounted = false
+    /// Files the sizing stage could not map, which keep their allocated size.
+    public var sharedUnmappedFiles = 0
     /// Directories macOS privacy protection refused to open (`EPERM`). Full Disk Access can fix these.
     public var unreadablePrivacy: Int
     /// Directories refused for ownership or mode bits (`EACCES`). No macOS setting changes these.
