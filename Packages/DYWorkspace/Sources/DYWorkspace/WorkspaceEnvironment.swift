@@ -63,6 +63,9 @@ public struct WorkspaceEnvironment: Sendable {
     public var reclaimRules: (@Sendable () -> Result<[ReclaimRule], RulesError>)?
     /// Reads a file's physical extents for the shared-blocks stage. Nil skips the stage, as in the sample disk.
     public var extentSource: (@Sendable (String) -> [PhysicalExtent]?)?
+    /// Replaces the scan's provisional private sizes with measured ones: given the tree, a cancel check and a progress callback
+    /// (fraction 0 to 1), returns the tree with exact sizes or nil when cancelled. Nil skips the step, as in the sample disk.
+    public var privateSizeResolver: PrivateSizeResolution?
     /// Smallest file the duplicate search considers.
     public var duplicateMinimumSize: UInt64 = 1_000_000
     /// Where to read preview content for a file whose own path doesn't exist, as in the sample disk. Nil (the default) previews the file at its own path.
@@ -110,9 +113,13 @@ public struct WorkspaceEnvironment: Sendable {
             volumeForRoot: { root in VolumeInfo.mounted().first { $0.path == root } },
             volumes: { VolumeInfo.mounted() })
         environment.extentSource = { ExtentMap().extents(path: $0) }
+        environment.privateSizeResolver = { PrivateSizeResolver.resolve(tree: $0, isCancelled: $1, progress: $2) }
         return environment
     }
 }
+
+/// A step that measures every shared-block file's private size on disk and returns the corrected tree, or nil when cancelled.
+public typealias PrivateSizeResolution = @Sendable (FileTree, @escaping @Sendable () -> Bool, @escaping @Sendable (Double) -> Void) -> FileTree?
 
 /// Adapts the scanner's directory-walking probe to the plan refiner's protocol.
 struct LiveReclaimProbe: ReclaimProbing {

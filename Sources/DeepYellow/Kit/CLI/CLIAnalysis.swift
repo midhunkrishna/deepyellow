@@ -149,7 +149,8 @@ public enum CLIAnalysis {
 
 /// Scans a folder to completion for the CLI, blocking the calling thread.
 public enum CLIScan {
-    /// Scans `path`. `progress` receives a file count about four times a second.
+    /// Scans `path`, then measures the private size of files that may share blocks, so figures match what a scan reported before
+    /// that step was split out. `progress` receives a file count about four times a second.
     public static func scan(path: String, progress: (@Sendable (ScanProgress) -> Void)?) -> FileTree {
         let box = ResultBox<FileTree>()
         let done = DispatchSemaphore(value: 0)
@@ -158,7 +159,7 @@ public enum CLIScan {
             for await event in scanner.start() {
                 switch event {
                 case .progress(let value): progress?(value)
-                case .finished(let tree): box.value = tree
+                case .finished(let tree): box.value = PrivateSizeResolver.resolve(tree: tree) ?? tree
                 case .snapshot: break
                 }
             }

@@ -70,7 +70,9 @@ final class Fixture {
 }
 
 /// Runs a scan to completion and returns its final tree, plus every event seen.
-func runScan(root: String, workers: Int? = nil, interval: TimeInterval? = nil) async -> (tree: FileTree, events: [ScanEvent]) {
+///
+/// With `resolve` true the finished tree has had its private sizes resolved, as the app does after a scan.
+func runScan(root: String, workers: Int? = nil, interval: TimeInterval? = nil, resolve: Bool = true) async -> (tree: FileTree, events: [ScanEvent]) {
     var options = ScanOptions(root: root)
     if let workers { options.workers = workers }
     if let interval { options.snapshotInterval = interval }
@@ -80,6 +82,7 @@ func runScan(root: String, workers: Int? = nil, interval: TimeInterval? = nil) a
         events.append(event)
         if case .finished(let tree) = event { final = tree }
     }
+    if resolve, let resolved = PrivateSizeResolver.resolve(tree: final!) { final = resolved }
     return (final!, events)
 }
 

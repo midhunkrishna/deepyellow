@@ -12,9 +12,10 @@ public enum ScanCacheError: Error, Equatable {
 /// Saves and loads finished trees, so the app can show the previous scan immediately on launch.
 ///
 /// Layout: an 8-byte magic, a `UInt64` metadata length, the metadata as JSON, two `UInt64` counts (nodes, name bytes),
-/// then each `FileTreeColumns` array as raw native-endian bytes in declaration order.
+/// then each `FileTreeColumns` array as raw native-endian bytes in declaration order. Name offsets are 64-bit since
+/// version 4; older files fail the magic check and are rescanned.
 public enum ScanCache {
-    private static let magic: [UInt8] = Array("DYSCAN\u{0}\u{3}".utf8)
+    private static let magic: [UInt8] = Array("DYSCAN\u{0}\u{4}".utf8)
 
     /// Writes a tree atomically: a partial write never replaces an existing cache.
     public static func save(_ tree: FileTree, to url: URL) throws {
@@ -104,7 +105,7 @@ public enum ScanCache {
         c.fileCount = try r.takeArray(UInt32.self, n); c.modified = try r.takeArray(Int32.self, n)
         c.accessed = try r.takeArray(Int32.self, n); c.flags = try r.takeArray(UInt16.self, n)
         c.kind = try r.takeArray(UInt8.self, n); c.inode = try r.takeArray(UInt64.self, n)
-        c.nameOffset = try r.takeArray(UInt32.self, n); c.nameLength = try r.takeArray(UInt16.self, n)
+        c.nameOffset = try r.takeArray(UInt64.self, n); c.nameLength = try r.takeArray(UInt16.self, n)
         c.nameBytes = try r.takeArray(UInt8.self, nameBytes)
         return c
     }
@@ -117,7 +118,8 @@ public enum ScanCache {
             let first = Int(c.firstChild[i]), count = Int(c.childCount[i])
             if i > 0 && !(c.parent[i] >= 0 && Int(c.parent[i]) < i) { throw ScanCacheError.corrupt }
             if first >= 0 && (first <= i || count < 0 || first + count > n) { throw ScanCacheError.corrupt }
-            if Int(c.nameOffset[i]) + Int(c.nameLength[i]) > c.nameBytes.count { throw ScanCacheError.corrupt }
+            let nameEnd = c.nameOffset[i].addingReportingOverflow(UInt64(c.nameLength[i]))
+            if nameEnd.overflow || nameEnd.partialValue > UInt64(c.nameBytes.count) { throw ScanCacheError.corrupt }
             if c.kind[i] >= UInt8(FileKind.allCases.count) { throw ScanCacheError.corrupt }
         }
     }

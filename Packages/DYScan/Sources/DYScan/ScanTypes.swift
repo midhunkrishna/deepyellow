@@ -33,9 +33,19 @@ public struct ScanProgress: Sendable {
     public var unreadable: Int
     public var elapsed: TimeInterval
     public var currentPath: String
+    /// Files and folders in use on the volume being scanned, when the root is a whole volume. Nil otherwise.
+    public var expectedEntries: Int?
+
+    /// How much of the volume's entries have been seen, from 0 to 1, or nil when the total is unknown.
+    public var fraction: Double? {
+        guard let expectedEntries, expectedEntries > 0 else { return nil }
+        return min(1, Double(files + directories) / Double(expectedEntries))
+    }
 
     /// Creates a progress value.
-    public init(files: Int, directories: Int, bytes: UInt64, unreadable: Int, elapsed: TimeInterval, currentPath: String) {
+    public init(files: Int, directories: Int, bytes: UInt64, unreadable: Int, elapsed: TimeInterval, currentPath: String,
+                expectedEntries: Int? = nil) {
+        self.expectedEntries = expectedEntries
         self.files = files
         self.directories = directories
         self.bytes = bytes

@@ -171,7 +171,8 @@ extension Workspace {
         adopt(finished)
         scanPhase = .finished
         guard fresh else { return }
-        if environment.savesScanCache, case .path(let root)? = source { saveCache(finished, root: root) }
+        // With a resolver, the scan's private sizes are provisional, so the chain caches the tree once they are exact.
+        if environment.privateSizeResolver == nil { cacheIfWanted(finished) }
         startAnalysis()
     }
 
@@ -229,21 +230,19 @@ extension Workspace {
         analysisToken = token
         let (home, catalog, reader, minimum) = (environment.homePath, environment.appCatalog, environment.reader, environment.kindRefinementMinimumSize)
         let extents = environment.extentSource
+        let resolver = tree.meta.sharedBlocksCounted ? nil : environment.privateSizeResolver
         let mayNeedSizing = extents != nil && !tree.meta.sharedBlocksCounted
-        analysis = [.sharedBlocks: mayNeedSizing ? .running(fraction: 0) : .idle, .reclaim: mayNeedSizing ? .idle : .running(fraction: nil),
+        let refines = mayNeedSizing || resolver != nil
+        analysis = [.sharedBlocks: refines ? .running(fraction: 0) : .idle, .reclaim: refines ? .idle : .running(fraction: nil),
                     .ownership: .idle, .kinds: .idle, .duplicates: .idle]
         taskEpoch += 1
         analysisTask = Task { [weak self] in
             var tree = tree
-            if mayNeedSizing, let extents {
-                let needsSizing = await Task.detached(priority: .utility) { !SharedBlockAttributor.candidates(in: tree).isEmpty }.value
-                guard !token.isCancelled else { self?.markCancelled(token); return }
-                if needsSizing {
-                    guard let sized = await self?.countSharedBlocks(in: tree, extents: extents, token: token) else { self?.markCancelled(token); return }
-                    tree = sized
-                } else {
-                    self?.analysis[.sharedBlocks] = .idle
+            if refines {
+                guard let refined = await self?.refineSizes(of: tree, resolver: resolver, extents: mayNeedSizing ? extents : nil, token: token) else {
+                    self?.markCancelled(token); return
                 }
+                tree = refined
                 self?.analysis[.reclaim] = .running(fraction: nil)
             }
             let first = await Task.detached(priority: .utility) { () -> (TreeLens, ReclaimReport?) in
@@ -279,30 +278,85 @@ extension Workspace {
         }
     }
 
+    /// Makes the sizes exact, then counts shared blocks once, and puts the finished tree on screen in one step.
+    ///
+    /// First the scan's provisional private sizes are replaced with measured ones (when `resolver` is set), then shared blocks are
+    /// counted once (when `extents` is set). Returns the tree now on screen, which is `tree` itself when nothing changed, or nil
+    /// when the stage was cancelled or `tree` is no longer the one on screen. Node ids never change, so ids held elsewhere stay valid.
+    private func refineSizes(of tree: FileTree, resolver: PrivateSizeResolution?, extents: (@Sendable (String) -> [PhysicalExtent]?)?,
+                             token: CancelToken) async -> FileTree? {
+        var working = tree
+        let resolveShare = extents == nil ? 1.0 : 0.5
+        if let resolver {
+            let gate = ProgressGate()
+            let resolved = await Task.detached(priority: .utility) {
+                resolver(tree, { token.isCancelled }, { [weak self] fraction in
+                    guard gate.accept(fraction) else { return }
+                    Task { @MainActor [weak self] in self?.advanceSharedBlocksProgress(to: fraction * resolveShare) }
+                })
+            }.value
+            guard !token.isCancelled, let resolved, self.tree === tree else { return nil }
+            working = resolved
+        }
+        var published = tree
+        if let extents {
+            let candidates = await Task.detached(priority: .utility) { SharedBlockAttributor.candidates(in: working) }.value
+            guard !token.isCancelled, self.tree === tree else { return nil }
+            if !candidates.isEmpty {
+                guard let sized = await countSharedBlocks(in: working, candidates: candidates, extents: extents, token: token,
+                                                          replacing: tree, startingAt: resolver == nil ? 0 : resolveShare) else { return nil }
+                return sized
+            }
+        }
+        if working !== tree {
+            guard publish(working, replacing: tree) else { return nil }
+            published = working
+        }
+        analysis[.sharedBlocks] = .idle
+        if resolver != nil { cacheIfWanted(published) }
+        return published
+    }
+
+    /// Raises the shared-blocks stage's fraction, never lowering it.
+    private func advanceSharedBlocksProgress(to fraction: Double) {
+        guard case .running(let last) = analysis[.sharedBlocks], fraction >= (last ?? 0) else { return }
+        analysis[.sharedBlocks] = .running(fraction: fraction)
+    }
+
+    /// Puts `new` on screen in place of `old` unless something else has replaced it. Returns whether it did.
+    private func publish(_ new: FileTree, replacing old: FileTree) -> Bool {
+        guard self.tree === old else { return false }
+        if sqlResult?.tree === old { sqlResult?.tree = new }
+        tree = new
+        focus = nearestNode(to: focusPath, in: new)
+        refreshSelection()
+        scheduleLens()
+        return true
+    }
+
+    /// Saves the scan cache for `tree` when the scan came from a path and caching is on.
+    private func cacheIfWanted(_ tree: FileTree) {
+        if environment.savesScanCache, case .path(let root)? = source { saveCache(tree, root: root) }
+    }
+
     /// Counts shared blocks once on a background task and, unless cancelled or stale, puts the resized tree on screen.
     ///
-    /// Returns the resized tree, or nil when the stage was cancelled. Node ids are unchanged, so ids held elsewhere (selection, SQL
-    /// results, reports) stay valid; the stages that follow start from the returned tree. The result is cached when the scan came from a path.
-    private func countSharedBlocks(in tree: FileTree, extents: @escaping @Sendable (String) -> [PhysicalExtent]?, token: CancelToken) async -> FileTree? {
+    /// `tree` is the tree to size and `onScreen` the one currently shown, which differs when private sizes were just resolved.
+    /// The reported fraction runs from `start` to 1. Returns the resized tree, or nil when the stage was cancelled.
+    /// The result is cached when the scan came from a path.
+    private func countSharedBlocks(in tree: FileTree, candidates: [NodeID], extents: @escaping @Sendable (String) -> [PhysicalExtent]?,
+                                   token: CancelToken, replacing onScreen: FileTree, startingAt start: Double) async -> FileTree? {
         let gate = ProgressGate()
         let sized = await Task.detached(priority: .utility) { () -> FileTree? in
-            guard let result = SharedBlockAttributor.attribute(tree: tree, extents: extents, progress: { fraction in
+            guard let result = SharedBlockAttributor.attribute(tree: tree, candidates: candidates, extents: extents, progress: { fraction in
                 guard gate.accept(fraction) else { return }
-                Task { @MainActor [weak self] in
-                    guard let self, case .running(let last) = self.analysis[.sharedBlocks], fraction >= (last ?? 0) else { return }
-                    self.analysis[.sharedBlocks] = .running(fraction: fraction)
-                }
+                Task { @MainActor [weak self] in self?.advanceSharedBlocksProgress(to: start + fraction * (1 - start)) }
             }, isCancelled: { token.isCancelled }) else { return nil }
             return tree.replacingSizes(result.attributed, unmapped: result.unmapped)
         }.value
-        guard !token.isCancelled, let sized, self.tree === tree else { return nil }
-        if sqlResult?.tree === tree { sqlResult?.tree = sized }
-        self.tree = sized
-        focus = nearestNode(to: focusPath, in: sized)
-        refreshSelection()
+        guard !token.isCancelled, let sized, publish(sized, replacing: onScreen) else { return nil }
         analysis[.sharedBlocks] = .done
-        scheduleLens()
-        if environment.savesScanCache, case .path(let root)? = source { saveCache(sized, root: root) }
+        cacheIfWanted(sized)
         return sized
     }
 
@@ -328,11 +382,12 @@ extension Workspace {
         duplicatesToken = token
         analysis[.duplicates] = .running(fraction: 0)
         let (reader, minimum) = (environment.reader, environment.duplicateMinimumSize)
+        let readers = DriveKind.readerCount(forPath: tree.path(tree.root))
         taskEpoch += 1
         duplicatesTask = Task { [weak self] in
             let gate = ProgressGate()
             let report = await Task.detached(priority: .utility) {
-                await DuplicateFinder.find(lens: lens, minimumSize: minimum, reader: reader, progress: { fraction in
+                await DuplicateFinder.find(lens: lens, minimumSize: minimum, reader: reader, readers: readers, progress: { fraction in
                     guard gate.accept(fraction) else { return }
                     Task { @MainActor in
                         // Hops can land out of order; never move the bar backwards.

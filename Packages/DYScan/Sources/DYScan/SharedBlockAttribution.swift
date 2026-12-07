@@ -28,28 +28,69 @@ public enum SharedBlockAttributor {
 
     /// Counts shared blocks once across `candidates(in:)`, or returns nil when cancelled.
     ///
-    /// A file's new size is its allocated size minus the bytes of its extents that an earlier file already held. A file whose
-    /// extents can't be read keeps its size and is counted in `unmapped`. `progress` receives the fraction of bytes done.
+    /// Convenience for callers that have not computed the candidates; the reader count follows the drive holding the tree's root.
     public static func attribute(tree: FileTree, extents: (String) -> [PhysicalExtent]?, progress: (Double) -> Void = { _ in },
                                  isCancelled: () -> Bool) -> SharedBlockAttribution? {
-        let nodes = candidates(in: tree)
-        let totalBytes = max(1, nodes.reduce(UInt64(0)) { $0 + tree.allocated($1) })
-        var held = ExtentSet()
+        attribute(tree: tree, candidates: candidates(in: tree), extents: extents, progress: progress, isCancelled: isCancelled)
+    }
+
+    /// Counts shared blocks once across `candidates`, or returns nil when cancelled.
+    ///
+    /// `candidates` is `candidates(in: tree)`, passed in so the caller's pass is not repeated. A file's new size is its allocated
+    /// size minus the bytes of its extents that an earlier candidate already held. A file whose extents can't be read keeps its
+    /// size and is counted in `unmapped`. `readers` bounds the concurrent extent reads (nil picks by drive type); the result does
+    /// not depend on it. `progress` receives the fraction of bytes read.
+    public static func attribute(tree: FileTree, candidates nodes: [NodeID], extents: (String) -> [PhysicalExtent]?, readers: Int? = nil,
+                                 progress: (Double) -> Void = { _ in }, isCancelled: () -> Bool) -> SharedBlockAttribution? {
+        let readerCount = max(1, readers ?? DriveKind.readerCount(forPath: tree.path(0)))
+        guard let maps = readExtents(tree: tree, nodes: nodes, extents: extents, readers: readerCount, progress: progress, isCancelled: isCancelled) else {
+            return nil
+        }
+        let fresh = ExtentSweep.freshBytes(files: maps)
         var result = SharedBlockAttribution(attributed: [:], unmapped: 0)
-        var done: UInt64 = 0
-        for node in nodes {
-            if isCancelled() { return nil }
-            if let map = extents(tree.path(node)) {
-                let length = map.reduce(UInt64(0)) { $0 + $1.length }
-                let fresh = held.insert(map)
-                let overlap = length > fresh ? length - fresh : 0
-                if overlap > 0 { result.attributed[node] = tree.allocated(node) > overlap ? tree.allocated(node) - overlap : 0 }
-            } else {
-                result.unmapped += 1
-            }
-            done += tree.allocated(node)
-            progress(Double(done) / Double(totalBytes))
+        for (index, node) in nodes.enumerated() {
+            guard let map = maps[index] else { result.unmapped += 1; continue }
+            let length = map.reduce(UInt64(0)) { $0 + $1.length }
+            let overlap = length > fresh[index] ? length - fresh[index] : 0
+            if overlap > 0 { result.attributed[node] = tree.allocated(node) > overlap ? tree.allocated(node) - overlap : 0 }
         }
         return result
+    }
+
+    /// Reads every node's extents with at most `readers` reads in flight, or returns nil when cancelled.
+    ///
+    /// The result is indexed like `nodes`. Cancellation is checked before each read, and progress is reported under a lock.
+    private static func readExtents(tree: FileTree, nodes: [NodeID], extents: (String) -> [PhysicalExtent]?, readers: Int,
+                                    progress: (Double) -> Void, isCancelled: () -> Bool) -> [[PhysicalExtent]?]? {
+        let totalBytes = max(1, nodes.reduce(UInt64(0)) { $0 + tree.allocated($1) })
+        var maps = [[PhysicalExtent]?](repeating: nil, count: nodes.count)
+        let lock = NSLock()
+        var nextIndex = 0, done: UInt64 = 0, cancelled = false
+        withoutActuallyEscaping(extents) { extents in
+            withoutActuallyEscaping(isCancelled) { isCancelled in
+                withoutActuallyEscaping(progress) { progress in
+                    maps.withUnsafeMutableBufferPointer { slots in
+                        let slots = slots
+                        DispatchQueue.concurrentPerform(iterations: min(readers, max(1, nodes.count))) { _ in
+                            while true {
+                                lock.lock()
+                                if !cancelled, isCancelled() { cancelled = true }
+                                let index = nextIndex
+                                if cancelled || index >= nodes.count { lock.unlock(); return }
+                                nextIndex += 1
+                                lock.unlock()
+                                let map = extents(tree.path(nodes[index]))
+                                lock.lock()
+                                slots[index] = map
+                                done += tree.allocated(nodes[index])
+                                progress(Double(done) / Double(totalBytes))
+                                lock.unlock()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return cancelled ? nil : maps
     }
 }

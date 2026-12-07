@@ -54,11 +54,13 @@ public final class DiskScanner: @unchecked Sendable {
     private func runScan(_ continuation: AsyncStream<ScanEvent>.Continuation) {
         let clock = ContinuousClock.now
         let phases = ScanPlan.phases(forRoot: options.root)
-        let assembler = TreeAssembler(rootPath: options.root, phase: phases[0], workers: options.workers)
+        let expectedEntries = VolumeInodes.expectedEntries(forPhases: phases)
+        let assembler = TreeAssembler(rootPath: options.root, phase: phases[0], workers: options.workers,
+                                      reserving: VolumeInodes.reservation(forExpected: expectedEntries))
         let jobs = WorkQueue<ScanJob>()
         let results = WorkQueue<DirectoryBatch>()
         let workers = spawnWorkers(jobs: jobs, results: results)
-        var reporter = ProgressReporter(options: options, started: clock)
+        var reporter = ProgressReporter(options: options, started: clock, expectedEntries: expectedEntries)
 
         for phase in phases {
             assembler.begin(phase: phase)
@@ -123,11 +125,13 @@ struct ProgressReporter {
     private var lastProgress: ContinuousClock.Instant
     private var lastSnapshot: ContinuousClock.Instant
     private var snapshotCost: Duration = .zero
+    private let expectedEntries: Int?
 
-    /// Creates a reporter whose clock started at `started`.
-    init(options: ScanOptions, started: ContinuousClock.Instant) {
+    /// Creates a reporter whose clock started at `started`. `expectedEntries` is the volume's used inode count, when known.
+    init(options: ScanOptions, started: ContinuousClock.Instant, expectedEntries: Int? = nil) {
         self.options = options
         self.started = started
+        self.expectedEntries = expectedEntries
         lastProgress = started
         lastSnapshot = started
     }
@@ -146,7 +150,8 @@ struct ProgressReporter {
         continuation.yield(.progress(ScanProgress(
             files: assembler.files, directories: assembler.directories, bytes: assembler.builder.totalAllocated,
             unreadable: assembler.unreadable, elapsed: Self.seconds(now - started),
-            currentPath: String(decoding: assembler.currentPath.dropLast(), as: UTF8.self))))
+            currentPath: String(decoding: assembler.currentPath.dropLast(), as: UTF8.self),
+            expectedEntries: expectedEntries)))
         // A snapshot stalls the aggregator, so wait at least eight times as long as the last one took.
         guard now - lastSnapshot >= max(.seconds(options.snapshotInterval), snapshotCost * 8) else { return }
         let begun = ContinuousClock.now
@@ -158,6 +163,47 @@ struct ProgressReporter {
 
     private static func seconds(_ duration: Duration) -> TimeInterval {
         Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    }
+}
+
+/// Reads a volume's used inode count, which bounds how many entries a scan of its root will find.
+enum VolumeInodes {
+    /// The most nodes ever reserved up front, so a wrong count cannot reserve an absurd amount of address space.
+    static let reservationLimit = 1 << 27
+    /// The reservation made when the count is unknown, matching what a scan used before counts were read.
+    static let defaultReservation = 1 << 20
+
+    /// Files and folders in use on the volume mounted at exactly `path`, or nil when `path` is not a volume root or `statfs` fails.
+    static func usedEntries(atVolumeRoot path: String) -> Int? {
+        var info = statfs()
+        guard statfs(path, &info) == 0 else { return nil }
+        let mountPoint = withUnsafePointer(to: &info.f_mntonname) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
+        guard mountPoint == path else { return nil }
+        return used(total: info.f_files, free: info.f_ffree)
+    }
+
+    /// The inodes in use given a volume's total and free inode counts. Never negative.
+    static func used(total: UInt64, free: UInt64) -> Int {
+        total > free ? Int(clamping: total - free) : 0
+    }
+
+    /// The entries a scan of these passes should find, or nil unless every pass starts at a volume root.
+    static func expectedEntries(forPhases phases: [ScanPhase]) -> Int? {
+        var sum = 0
+        for phase in phases {
+            guard let used = usedEntries(atVolumeRoot: phase.path) else { return nil }
+            sum += used
+        }
+        return sum > 0 ? sum : nil
+    }
+
+    /// How many nodes to reserve for a scan expected to find `expected` entries: that count plus slack, within limits.
+    static func reservation(forExpected expected: Int?) -> Int {
+        guard let expected else { return defaultReservation }
+        let withSlack = expected + expected / 16 + 4_096
+        return min(reservationLimit, max(1 << 16, withSlack))
     }
 }
 

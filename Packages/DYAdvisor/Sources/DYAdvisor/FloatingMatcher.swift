@@ -3,7 +3,7 @@ import DYCore
 /// Direct, allocation-free access to node names and parents for tight loops, valid only inside `NameColumns.with`.
 struct NameColumns {
     let bytes: UnsafeBufferPointer<UInt8>
-    let offsets: UnsafeBufferPointer<UInt32>
+    let offsets: UnsafeBufferPointer<UInt64>
     let lengths: UnsafeBufferPointer<UInt16>
     let parents: UnsafeBufferPointer<Int32>
 

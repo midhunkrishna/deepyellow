@@ -3,7 +3,7 @@ import DYCore
 /// Direct, allocation-free access to node names for tight loops, valid only inside `NameReader.with`.
 struct NameReader {
     let bytes: UnsafeBufferPointer<UInt8>
-    let offsets: UnsafeBufferPointer<UInt32>
+    let offsets: UnsafeBufferPointer<UInt64>
     let lengths: UnsafeBufferPointer<UInt16>
 
     /// Pins the name columns of `tree` for the duration of `body`.

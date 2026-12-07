@@ -22,7 +22,7 @@ public struct FileTreeColumns: Sendable {
     public var flags: [UInt16] = []
     public var kind: [UInt8] = []
     public var inode: [UInt64] = []
-    public var nameOffset: [UInt32] = []
+    public var nameOffset: [UInt64] = []
     public var nameLength: [UInt16] = []
     public var nameBytes: [UInt8] = []
 

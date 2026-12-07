@@ -8,9 +8,6 @@ final class DirectoryReader {
     private let capacity: Int
     private var request = Bulk.makeRequest()
     private var exactRequest = Bulk.makeRequest(includePrivateSize: true)
-    private var privateRequest = Bulk.makePrivateSizeRequest()
-    private var openDescriptor: Int32 = -1
-    private var privateScratch = [UInt8](repeating: 0, count: 64)
 
     private let workerIndex: Int
     private var nextSequence: UInt64 = 0
@@ -33,8 +30,7 @@ final class DirectoryReader {
             batch.openError = errno
             return batch
         }
-        openDescriptor = descriptor
-        defer { close(descriptor); openDescriptor = -1 }
+        defer { close(descriptor) }
         batch.listError = drain(descriptor, into: &batch, job: job)
         reserveTokens(for: &batch)
         return batch
@@ -99,8 +95,8 @@ final class DirectoryReader {
         let name = parsed.name
         if name.isEmpty || (name.count <= 2 && name.allSatisfy { $0 == UInt8(ascii: ".") }) { return }
         if job.context.policy.skips(directory: job.path, name: name, fsFlags: parsed.fsFlags) { return }
+        // A file that may share blocks keeps its allocated size as a provisional private size; `PrivateSizeResolver` replaces it.
         var entry = EntryClassifier.classify(parsed, rootDevice: job.context.rootDevice)
-        if entry.flags.contains(.mayShareBlocks) && !parsed.hasPrivateSize { entry.privateBytes = privateSize(of: parsed, fallback: entry) }
         entry.nameOffset = Int32(batch.names.count)
         entry.nameLength = UInt16(clamping: name.count)
         batch.names.append(contentsOf: name)
@@ -109,25 +105,6 @@ final class DirectoryReader {
             batch.subdirectoryPaths.append(Self.childPath(of: job.path, name: name))
         }
         batch.entries.append(entry)
-    }
-
-    /// Asks the kernel for one file's private size, which differs from its allocated size only when blocks are shared.
-    ///
-    /// Falls back to the allocated size when the call fails. Directories, symlinks and dataless files are not asked.
-    private func privateSize(of parsed: ParsedEntry, fallback entry: ScannedEntry) -> UInt64 {
-        guard openDescriptor >= 0, !parsed.isDirectory, parsed.objectType != Bulk.objectSymlink,
-              !entry.flags.contains(.dataless), let name = parsed.name.baseAddress else { return entry.privateBytes }
-        let status = privateScratch.withUnsafeMutableBytes { scratch in
-            name.withMemoryRebound(to: CChar.self, capacity: parsed.name.count + 1) {
-                getattrlistat(openDescriptor, $0, &privateRequest, scratch.baseAddress, scratch.count,
-                              UInt(Bulk.optionExtendedCommon) | UInt(FSOPT_NOFOLLOW))
-            }
-        }
-        // Layout: length, the 20-byte returned set, then the single off_t.
-        guard status == 0, privateScratch.withUnsafeBytes({ $0.loadUnaligned(fromByteOffset: 0, as: UInt32.self) }) >= 32 else {
-            return entry.privateBytes
-        }
-        return UInt64(clamping: privateScratch.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 24, as: Int64.self) })
     }
 
     /// Joins a NUL-terminated directory path and an entry name into a NUL-terminated path.

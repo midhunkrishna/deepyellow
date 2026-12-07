@@ -135,3 +135,91 @@ public struct ExtentSet: Sendable {
         return low
     }
 }
+
+/// Gives every physical byte to the lowest-ranked file that holds it, with one sort and one sweep.
+public enum ExtentSweep {
+    /// One extent tagged with the rank of the file it belongs to.
+    private struct Tagged {
+        var device: Int32
+        var start: UInt64
+        var end: UInt64
+        var rank: Int
+    }
+
+    /// For each file, the bytes of its extents (their union) that no lower-ranked file holds.
+    ///
+    /// `files[rank]` is that file's extents, or nil when unreadable (it owns nothing). The result has one entry per file.
+    public static func freshBytes(files: [[PhysicalExtent]?]) -> [UInt64] {
+        var tagged: [Tagged] = []
+        tagged.reserveCapacity(files.reduce(0) { $0 + ($1?.count ?? 0) })
+        for (rank, extents) in files.enumerated() {
+            for extent in extents ?? [] where extent.length > 0 {
+                tagged.append(Tagged(device: extent.device, start: extent.offset, end: extent.offset + extent.length, rank: rank))
+            }
+        }
+        tagged.sort { $0.device != $1.device ? $0.device < $1.device : $0.start < $1.start }
+        var fresh = [UInt64](repeating: 0, count: files.count)
+        var from = 0
+        while from < tagged.count {
+            var to = from + 1
+            while to < tagged.count, tagged[to].device == tagged[from].device { to += 1 }
+            sweep(tagged[from..<to], into: &fresh)
+            from = to
+        }
+        return fresh
+    }
+
+    /// Sweeps one device's extents, sorted by start, crediting each stretch of bytes to the lowest rank covering it.
+    private static func sweep(_ extents: ArraySlice<Tagged>, into fresh: inout [UInt64]) {
+        var active = RankHeap()
+        var next = extents.startIndex
+        var position: UInt64 = 0
+        while next < extents.endIndex || !active.isEmpty {
+            if active.isEmpty { position = extents[next].start }
+            while next < extents.endIndex, extents[next].start <= position {
+                active.push(rank: extents[next].rank, end: extents[next].end)
+                next += 1
+            }
+            while let top = active.top, top.end <= position { active.pop() }
+            guard let top = active.top else { continue }
+            var stop = top.end
+            if next < extents.endIndex { stop = min(stop, extents[next].start) }
+            fresh[top.rank] += stop - position
+            position = stop
+        }
+    }
+
+    /// A binary min-heap on rank holding each active extent's end.
+    private struct RankHeap {
+        private var items: [(rank: Int, end: UInt64)] = []
+
+        /// Whether nothing is active.
+        var isEmpty: Bool { items.isEmpty }
+        /// The lowest-ranked active extent.
+        var top: (rank: Int, end: UInt64)? { items.first }
+
+        /// Adds an extent.
+        mutating func push(rank: Int, end: UInt64) {
+            items.append((rank, end))
+            var child = items.count - 1
+            while child > 0, items[(child - 1) / 2].rank > items[child].rank {
+                items.swapAt(child, (child - 1) / 2)
+                child = (child - 1) / 2
+            }
+        }
+
+        /// Removes the lowest-ranked extent.
+        mutating func pop() {
+            items.swapAt(0, items.count - 1)
+            items.removeLast()
+            var parent = 0
+            while true {
+                var smallest = parent
+                for child in [2 * parent + 1, 2 * parent + 2] where child < items.count && items[child].rank < items[smallest].rank { smallest = child }
+                if smallest == parent { return }
+                items.swapAt(parent, smallest)
+                parent = smallest
+            }
+        }
+    }
+}
