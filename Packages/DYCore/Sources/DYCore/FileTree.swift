@@ -127,21 +127,45 @@ public final class FileTree: @unchecked Sendable {
     }
 
     /// Finds a node by absolute path, or returns nil if it isn't in this tree.
+    ///
+    /// Empty path parts are skipped. Names are compared as bytes without allocating.
     public func find(path target: String) -> NodeID? {
         let rootPath = name(0)
         if target == rootPath { return 0 }
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         guard target.hasPrefix(prefix) else { return nil }
-        var current: NodeID = 0
-        for part in target.dropFirst(prefix.count).split(separator: "/") {
-            let wanted = Array(part.utf8)
-            let match = children(current).first { child in
-                withName(child) { $0.elementsEqual(wanted) }
+        let rest = target.utf8.dropFirst(prefix.utf8.count)
+        if let found = rest.withContiguousStorageIfAvailable({ descend(from: 0, bytes: $0) }) { return found }
+        return Array(rest).withUnsafeBufferPointer { descend(from: 0, bytes: $0) }
+    }
+
+    /// Walks `bytes`, a slash-separated path below `start`, one part at a time.
+    private func descend(from start: NodeID, bytes: UnsafeBufferPointer<UInt8>) -> NodeID? {
+        var current = start
+        var index = 0
+        while index < bytes.count {
+            var end = index
+            while end < bytes.count && bytes[end] != UInt8(ascii: "/") { end += 1 }
+            if end > index {
+                guard let child = child(of: current, named: UnsafeBufferPointer(rebasing: bytes[index..<end])) else { return nil }
+                current = child
             }
-            guard let match else { return nil }
-            current = match
+            index = end + 1
         }
         return current
+    }
+
+    /// The first child of `parent` whose name equals `part`, comparing the stored length before any bytes.
+    private func child(of parent: NodeID, named part: UnsafeBufferPointer<UInt8>) -> NodeID? {
+        guard part.count <= Int(UInt16.max) else { return nil }
+        let length = UInt16(part.count)
+        return columns.nameBytes.withUnsafeBufferPointer { names in
+            for child in children(parent) where columns.nameLength[Int(child)] == length {
+                let offset = Int(columns.nameOffset[Int(child)])
+                if memcmp(names.baseAddress! + offset, part.baseAddress!, part.count) == 0 { return child }
+            }
+            return nil
+        }
     }
 
     /// Node ids from the root down to `id`, inclusive.

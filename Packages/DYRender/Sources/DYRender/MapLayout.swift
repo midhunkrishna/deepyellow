@@ -12,6 +12,11 @@ public struct ChildList {
     public init() {}
 }
 
+/// The sorted child lists of a layout, shared by every layout of the same lens and metric whatever its aspect.
+final class ChildListStore {
+    var lists: [NodeID: ChildList] = [:]
+}
+
 /// What a dust tile stands for: every child of a directory from `start` onward.
 public struct TailInfo: Equatable {
     public var start: Int, count: Int
@@ -53,7 +58,7 @@ public final class MapLayout {
     public let metric: Metric
     public let worldRect: WRect
     private let dominantKind: [UInt8]
-    private var childLists: [NodeID: ChildList] = [:]
+    private let childLists: ChildListStore
     private var containers: [Int: ContainerLayout] = [:]
 
     /// Creates a layout whose root rectangle is `worldAspect` wide for every unit of height.
@@ -64,11 +69,27 @@ public final class MapLayout {
         self.metric = metric
         self.worldRect = WRect(0, 0, worldAspect, 1)
         self.dominantKind = dominantKind
+        childLists = ChildListStore()
+    }
+
+    /// Creates a layout over the same lens and metric at another aspect, sharing the sorted child lists of this one.
+    private init(sharing other: MapLayout, worldAspect: Double, dominantKind: [UInt8]) {
+        lens = other.lens
+        metric = other.metric
+        worldRect = WRect(0, 0, worldAspect, 1)
+        self.dominantKind = dominantKind
+        childLists = other.childLists
+    }
+
+    /// A layout at `worldAspect` that reuses this one's sorted child lists. Child order does not depend on the aspect,
+    /// so a window resize only places rectangles again and never sorts a folder again.
+    public func resized(worldAspect: Double, dominantKind: [UInt8]) -> MapLayout {
+        MapLayout(sharing: self, worldAspect: worldAspect, dominantKind: dominantKind)
     }
 
     /// The visible children of `node`, sorted by the metric.
     public func children(of node: NodeID) -> ChildList {
-        if let cached = childLists[node] { return cached }
+        if let cached = childLists.lists[node] { return cached }
         var list = ChildList()
         list.ids = lens.visibleChildren(of: node, metric: metric)
         list.valuePrefix.reserveCapacity(list.ids.count + 1)
@@ -79,7 +100,7 @@ public final class MapLayout {
             list.bytesPrefix.append(list.bytesPrefix.last! &+ lens.size[Int(id)])
             list.filesPrefix.append(list.filesPrefix.last! &+ UInt64(lens.files[Int(id)]))
         }
-        childLists[node] = list
+        childLists.lists[node] = list
         return list
     }
 

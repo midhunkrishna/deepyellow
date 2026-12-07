@@ -1,11 +1,12 @@
+import DYAdvisor
 import DYCore
 import DYScan
 import Foundation
 import XCTest
 @testable import DYWorkspace
 
-/// The longest the main thread may be blocked, in milliseconds. Phase 0 keeps this loose to record a baseline.
-private let budgetMs: Double = 2_000
+/// The longest the main thread may be blocked, in milliseconds. The stall probe itself reads about 10 ms on an idle machine.
+private let budgetMs: Double = 50
 
 /// Measures how long each user action blocks the main thread on a large synthetic tree.
 @MainActor
@@ -130,12 +131,13 @@ final class MainThreadBudgetTests: XCTestCase {
 
     /// An environment whose scan finishes at once and whose post-scan chain (shared blocks, reclaim, ownership, kinds) runs in full.
     ///
-    /// The reclaim rules come from the repo's `rules/` folder through `DEEPYELLOW_RULES`, which must be set before the rules are first read.
+    /// The reclaim rules are injected from the repo's `rules/` folder, so no process-wide state is read.
     private func chainEnvironment(tree: FileTree) -> WorkspaceEnvironment {
-        setenv("DEEPYELLOW_RULES", repoRules.path, 1)
         var environment = plainEnvironment(directory: makeTempDirectory(self), scan: finishedScan(tree))
         environment.extentSource = Self.fakeExtents
         environment.savesScanCache = false
+        let loaded = Result { try RuleFiles.load(directory: repoRules, home: environment.homePath).flatMap(\.rules) }
+        environment.reclaimRules = { loaded.mapError { RulesError(problem: "\($0)") } }
         return environment
     }
 

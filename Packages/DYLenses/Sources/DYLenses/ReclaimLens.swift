@@ -14,10 +14,12 @@ public struct ReclaimLens: View {
     public init(workspace: Workspace) { self.workspace = workspace }
 
     public var body: some View {
-        if let report = workspace.reclaimReport {
-            content(ReclaimModel.scope(report: report, worklists: workspace.worklists, lens: workspace.lens, baseLens: workspace.baseLens))
-        } else {
-            LensPlaceholder(message: "Reading the advice for this disk…").background(Theme.background)
+        LensGate(workspace: workspace, kind: .reclaim) {
+            if let report = workspace.reclaimReport {
+                content(ReclaimModel.scope(report: report, worklists: workspace.worklists, lens: workspace.lens, baseLens: workspace.baseLens))
+            } else {
+                DelayedPlaceholder(message: "Reading the advice for this disk…").background(Theme.background)
+            }
         }
     }
 

@@ -14,10 +14,12 @@ public struct BrowseLens: View {
     public init(workspace: Workspace) { self.workspace = workspace }
 
     public var body: some View {
-        if let lens = workspace.lens {
-            columns(lens)
-        } else {
-            LensPlaceholder(message: "Waiting for the scan…").background(Theme.background)
+        LensGate(workspace: workspace, kind: .browse) {
+            if let lens = workspace.lens {
+                columns(lens)
+            } else {
+                DelayedPlaceholder(message: "Reading the first folders…").background(Theme.background)
+            }
         }
     }
 
@@ -74,16 +76,22 @@ struct BrowseColumn: View {
     /// The node the user last clicked. Folders on the way to it get a softer highlight.
     let selected: NodeID?
 
+    @State private var cache = BrowseRowsCache()
+
     var body: some View {
-        let children = lens.visibleChildren(of: parent)
-        let top = Double(max(children.first.map { lens.size[Int($0)] } ?? 1, 1))
+        let rows = cache.rows(lens: lens, parent: parent, metric: workspace.metric)
+        let top = rows.topSize
         ScrollViewReader { vertical in
             ScrollView {
                 LazyVStack(spacing: 1) {
-                    ForEach(children, id: \.self) { child in
+                    ForEach(rows.shown, id: \.self) { child in
                         BrowseRow(workspace: workspace, lens: lens, node: child, fraction: Double(lens.size[Int(child)]) / top,
                                   isHighlighted: child == highlighted, isSelection: child == selected)
                             .id(child)
+                    }
+                    if let more = rows.moreText {
+                        Text(more).font(.system(size: 12)).foregroundStyle(Theme.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.vertical, 8)
                     }
                 }
                 .padding(.horizontal, 6).padding(.vertical, 8)

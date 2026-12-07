@@ -159,15 +159,46 @@ enum DemoDisk {
 final class DemoDiskBox: @unchecked Sendable {
     private let lock = NSLock()
     private var built: FileTree?
+    /// The number of files in a generated disk, or nil for the sample disk.
+    let files: Int?
+
+    /// A box for the sample disk, or for a generated disk of `files` files.
+    init(files: Int? = nil) { self.files = files }
 
     /// The sample tree.
     var tree: FileTree {
         lock.withLock {
             if let built { return built }
-            let tree = DemoDisk.make()
+            let tree = files.map { ScaleTree.make(ScaleTreeShape(files: $0)) } ?? DemoDisk.make()
             built = tree
             return tree
         }
+    }
+}
+
+/// Delivers a generated disk as a scan that reports progress and growing snapshots before it finishes.
+enum DemoGrowingScan {
+    /// The share of the final file count in each snapshot.
+    static let steps: [Double] = [0.1, 0.3, 0.6]
+
+    /// A scan handle for `box`. Cancelling stops it before the next tree is built.
+    static func handle(_ box: DemoDiskBox) -> ScanHandle {
+        let total = box.files ?? 0
+        let (stream, continuation) = AsyncStream<ScanEvent>.makeStream()
+        let worker = Task.detached(priority: .utility) {
+            let started = Date()
+            for step in steps {
+                if Task.isCancelled { break }
+                let part = max(1, Int(Double(total) * step))
+                let tree = ScaleTree.make(ScaleTreeShape(files: part))
+                continuation.yield(.progress(ScanProgress(files: part, directories: tree.count - part, bytes: tree.allocated(NodeID(0)), unreadable: 0,
+                                                          elapsed: Date().timeIntervalSince(started), currentPath: "/")))
+                continuation.yield(.snapshot(tree))
+            }
+            if !Task.isCancelled { continuation.yield(.finished(box.tree)) }
+            continuation.finish()
+        }
+        return ScanHandle(events: stream, cancel: { worker.cancel() })
     }
 }
 
@@ -217,18 +248,23 @@ struct DemoProbe: ReclaimProbing {
 extension WorkspaceEnvironment {
     /// An environment on the sample disk. The Trash mover is in memory and records calls, so Apply and Undo change nothing
     /// on disk. Any scan request returns the sample disk.
-    public static func demo(dataDirectory: URL) -> WorkspaceEnvironment {
-        let box = DemoDiskBox()
+    ///
+    /// With `files`, the disk is a generated tree of that many files instead, delivered as growing snapshots. The Trash
+    /// is still the in-memory one.
+    public static func demo(dataDirectory: URL, files: Int? = nil) -> WorkspaceEnvironment {
+        let box = DemoDiskBox(files: files)
         let trash = DemoTrash(fingerprint: { path in
             let tree = box.tree
             return tree.find(path: path).map { Fingerprint(tree: tree, node: $0) }
         })
         var environment = WorkspaceEnvironment(
             homePath: DemoDisk.home, dataDirectory: dataDirectory, mover: trash, appCatalog: DemoAppCatalog(),
-            reader: demoReader(box), probe: demoProbe(box),
+            reader: box.files == nil ? demoReader(box) : DemoFileReader(groups: [:], sizes: [:], headers: [:]),
+            probe: box.files == nil ? demoProbe(box) : DemoProbe(measured: [:]),
             clock: { Date(timeIntervalSince1970: TimeInterval(SyntheticTree.referenceNow)) },
             startScan: { _ in
-                ScanHandle(events: AsyncStream { continuation in
+                if box.files != nil { return DemoGrowingScan.handle(box) }
+                return ScanHandle(events: AsyncStream { continuation in
                     continuation.yield(.finished(box.tree))
                     continuation.finish()
                 }, cancel: {})

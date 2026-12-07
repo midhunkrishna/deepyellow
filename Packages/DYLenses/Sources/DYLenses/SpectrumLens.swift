@@ -14,10 +14,12 @@ public struct SpectrumLens: View {
     public init(workspace: Workspace) { self.workspace = workspace }
 
     public var body: some View {
-        if let result = workspace.spectrum {
-            content(result)
-        } else {
-            LensPlaceholder(message: "Measuring file sizes…").background(Theme.background)
+        LensGate(workspace: workspace, kind: .spectrum) {
+            if let result = workspace.spectrum {
+                content(result)
+            } else {
+                DelayedPlaceholder(message: "Measuring file sizes…").background(Theme.background)
+            }
         }
     }
 

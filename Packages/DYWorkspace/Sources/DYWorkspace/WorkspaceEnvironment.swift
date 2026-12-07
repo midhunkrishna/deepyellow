@@ -59,6 +59,8 @@ public struct WorkspaceEnvironment: Sendable {
     public var savesScanCache = true
     /// Files at least this large that are still `other` get their header read during kind refinement.
     public var kindRefinementMinimumSize: UInt64 = 1_000_000
+    /// Where the reclaim rules come from. Nil uses the rules the app ships with, `ReclaimEngine.rules`.
+    public var reclaimRules: (@Sendable () -> Result<[ReclaimRule], RulesError>)?
     /// Reads a file's physical extents for the shared-blocks stage. Nil skips the stage, as in the sample disk.
     public var extentSource: (@Sendable (String) -> [PhysicalExtent]?)?
     /// Smallest file the duplicate search considers.

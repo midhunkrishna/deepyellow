@@ -11,8 +11,9 @@ extension Workspace {
     /// Opens a source, cancelling whatever was running. A path opens its cached scan at once when there is one, then rescans.
     public func open(_ source: WorkspaceSource, useCache: Bool = true) {
         cancelEverything()
+        let reopening = self.source == source
         self.source = source
-        resetForNewSource()
+        resetForNewSource(keepingViewResults: reopening)
         taskEpoch += 1
         switch source {
         case .demo:
@@ -70,7 +71,9 @@ extension Workspace {
     }
 
     /// Clears everything derived from the previous source.
-    func resetForNewSource() {
+    ///
+    /// Opening the same source again (a rescan) keeps the Things, Spectrum and Field results on screen until new ones land.
+    func resetForNewSource(keepingViewResults: Bool = false) {
         tree = nil
         lens = nil
         baseLens = nil
@@ -89,7 +92,17 @@ extension Workspace {
         review = nil
         focus = 0
         focusPath = "/"
-        cachedIgnore = nil
+        stages.removeAll()
+        if keepingViewResults {
+            viewToken?.cancel()
+            inflightView = nil
+            isComputingView = false
+        } else {
+            resetViewResults()
+        }
+        lensThrottle?.cancelPending()
+        viewThrottle?.cancelPending()
+        lastSnapshotAdopted = nil
         resetSQL()
         resetAnalyses()
         refreshSelection()
@@ -102,10 +115,8 @@ extension Workspace {
         kindRefinement = nil
         duplicateReport = nil
         worklists = []
-        things = nil
-        spectrum = nil
-        field = nil
         analysis = [:]
+        reclaimRulesFailed = false
     }
 
     // MARK: - Scanning
@@ -129,7 +140,7 @@ extension Workspace {
             switch event {
             case .progress(let progress): scanProgress = progress
             case .snapshot(let snapshot):
-                guard !isShowingCachedScan else { continue }
+                guard !isShowingCachedScan, acceptsSnapshot() else { continue }
                 isLiveSnapshot = true
                 adopt(snapshot)
             case .finished(let finished):
@@ -138,6 +149,18 @@ extension Workspace {
             }
         }
         if scanPhase == .scanning { scanPhase = .finished }
+    }
+
+    /// Whether a live snapshot should replace the tree now. Once the scan has passed `snapshotPolicy.minimumFiles` files, a new
+    /// snapshot is taken at most once per `snapshotPolicy.interval`, so a huge tree is not rebuilt into lenses every few hundred
+    /// milliseconds. The final tree is never skipped.
+    private func acceptsSnapshot() -> Bool {
+        let now = ContinuousClock.now
+        if (scanProgress?.files ?? 0) >= snapshotPolicy.minimumFiles, let last = lastSnapshotAdopted, now - last < snapshotPolicy.interval {
+            return false
+        }
+        lastSnapshotAdopted = now
+        return true
     }
 
     /// Takes the final tree of a scan: caches it and starts the analyses.
@@ -153,9 +176,12 @@ extension Workspace {
     }
 
     /// Makes `new` the tree on screen. Selection and focus survive by path; analyses of the old tree are dropped.
+    ///
+    /// The Things, Spectrum and Field results stay on screen, marked stale, until the results for `new` land.
     func adopt(_ new: FileTree) {
         cancelAnalyses()
         resetAnalyses()
+        dropViewResultsOutside(count: new.count)
         tree = new
         focus = nearestNode(to: focusPath, in: new)
         refreshSelection()
@@ -191,10 +217,11 @@ extension Workspace {
         analysisToken?.cancel()
         guard let tree else { return }
         let rules: [ReclaimRule]
-        switch ReclaimEngine.rules {
+        switch (environment.reclaimRules ?? { ReclaimEngine.rules })() {
         case .success(let loaded): rules = loaded
         case .failure(let error):
             analysis = [.sharedBlocks: .idle, .reclaim: .cancelled, .ownership: .idle, .kinds: .idle, .duplicates: .idle]
+            reclaimRulesFailed = true
             post("Rules could not be loaded: \(error)")
             return
         }
@@ -202,15 +229,21 @@ extension Workspace {
         analysisToken = token
         let (home, catalog, reader, minimum) = (environment.homePath, environment.appCatalog, environment.reader, environment.kindRefinementMinimumSize)
         let extents = environment.extentSource
-        let needsSizing = extents != nil && !tree.meta.sharedBlocksCounted && !SharedBlockAttributor.candidates(in: tree).isEmpty
-        analysis = [.sharedBlocks: needsSizing ? .running(fraction: 0) : .idle, .reclaim: needsSizing ? .idle : .running(fraction: nil),
+        let mayNeedSizing = extents != nil && !tree.meta.sharedBlocksCounted
+        analysis = [.sharedBlocks: mayNeedSizing ? .running(fraction: 0) : .idle, .reclaim: mayNeedSizing ? .idle : .running(fraction: nil),
                     .ownership: .idle, .kinds: .idle, .duplicates: .idle]
         taskEpoch += 1
         analysisTask = Task { [weak self] in
             var tree = tree
-            if needsSizing, let extents {
-                guard let sized = await self?.countSharedBlocks(in: tree, extents: extents, token: token) else { self?.markCancelled(token); return }
-                tree = sized
+            if mayNeedSizing, let extents {
+                let needsSizing = await Task.detached(priority: .utility) { !SharedBlockAttributor.candidates(in: tree).isEmpty }.value
+                guard !token.isCancelled else { self?.markCancelled(token); return }
+                if needsSizing {
+                    guard let sized = await self?.countSharedBlocks(in: tree, extents: extents, token: token) else { self?.markCancelled(token); return }
+                    tree = sized
+                } else {
+                    self?.analysis[.sharedBlocks] = .idle
+                }
                 self?.analysis[.reclaim] = .running(fraction: nil)
             }
             let first = await Task.detached(priority: .utility) { () -> (TreeLens, ReclaimReport?) in

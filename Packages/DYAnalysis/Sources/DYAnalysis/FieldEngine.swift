@@ -22,12 +22,19 @@ public enum FieldEngine {
 
     /// Plots the visible non-empty files beneath `under`. Keeps every file when there are at most `maxPoints`;
     /// otherwise keeps the largest files and a deterministic sample of the rest.
-    public static func compute(lens: TreeLens, under: NodeID, clock: FieldClock, maxPoints: Int) -> FieldData {
+    ///
+    /// `isCancelled` is checked about every 65,536 nodes. When it returns true an empty result is returned, which a caller
+    /// that cancels must discard.
+    public static func compute(lens: TreeLens, under: NodeID, clock: FieldClock, maxPoints: Int,
+                               isCancelled: () -> Bool = { false }) -> FieldData {
         let inside = Subtree.membership(of: under, in: lens.tree)
         var candidates: [Int] = []
-        for index in Int(max(under, 0))..<lens.tree.count where inside[index] && lens.size[index] > 0 && Subtree.isVisibleFile(index, lens: lens) {
+        for index in Int(max(under, 0))..<lens.tree.count {
+            if index & 0xFFFF == 0, isCancelled() { return build([], lens: lens, clock: clock) }
+            guard inside[index], lens.size[index] > 0, Subtree.isVisibleFile(index, lens: lens) else { continue }
             candidates.append(index)
         }
+        if isCancelled() { return build([], lens: lens, clock: clock) }
         let kept = select(candidates, sizes: lens.size, limit: max(maxPoints, 0))
         return build(kept, lens: lens, clock: clock)
     }

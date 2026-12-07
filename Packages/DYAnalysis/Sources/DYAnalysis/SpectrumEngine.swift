@@ -32,7 +32,10 @@ public enum SpectrumEngine {
     private static let kindCount = FileKind.allCases.count
 
     /// Builds the spectrum of the visible files beneath `under`.
-    public static func compute(lens: TreeLens, under: NodeID) -> SpectrumResult {
+    ///
+    /// `isCancelled` is checked about every 65,536 nodes. When it returns true an empty result is returned, which a caller
+    /// that cancels must discard.
+    public static func compute(lens: TreeLens, under: NodeID, isCancelled: () -> Bool = { false }) -> SpectrumResult {
         let inside = Subtree.membership(of: under, in: lens.tree)
         let columns = lens.tree.columns
         let slots = 64, kinds = kindCount
@@ -40,7 +43,9 @@ public enum SpectrumEngine {
         var kindCounts = [UInt64](repeating: 0, count: slots * kinds), kindBytes = [UInt64](repeating: 0, count: slots * kinds)
         var sizes: [UInt64] = []
         var totalBytes: UInt64 = 0
-        for index in Int(max(under, 0))..<lens.tree.count where inside[index] && Subtree.isVisibleFile(index, lens: lens) {
+        for index in Int(max(under, 0))..<lens.tree.count {
+            if index & 0xFFFF == 0, isCancelled() { return emptyResult }
+            guard inside[index], Subtree.isVisibleFile(index, lens: lens) else { continue }
             let size = lens.size[index]
             let slot = binIndex(size)
             let cell = slot * kinds + Int(columns.kind[index])
@@ -66,6 +71,11 @@ public enum SpectrumEngine {
         let curve = Curve(sizes: sizes, totalBytes: totalBytes)
         return SpectrumResult(bins: bins, curve: curve.points, itemsForShare: curve.itemsForShare,
                               totalFiles: UInt64(sizes.count), totalBytes: totalBytes)
+    }
+
+    /// What a cancelled computation returns.
+    private static var emptyResult: SpectrumResult {
+        SpectrumResult(bins: [], curve: [], itemsForShare: { _ in 0 }, totalFiles: 0, totalBytes: 0)
     }
 
     /// The slot for a size: 0 for empty files, then three per decade.

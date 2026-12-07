@@ -16,6 +16,14 @@ public enum WorkspaceSource: Equatable, Sendable {
     case path(String)
 }
 
+/// When a running scan's live snapshots replace the tree on screen.
+struct SnapshotPolicy {
+    /// Below this many files every snapshot is taken.
+    var minimumFiles = 1_000_000
+    /// Above it, at most one snapshot per this long.
+    var interval: Duration = .seconds(1)
+}
+
 /// How far the scan has got.
 public enum ScanPhase: Equatable, Sendable {
     case idle, loadingCache, scanning, finished
@@ -133,6 +141,8 @@ public final class Workspace {
     public internal(set) var ownershipReport: OwnershipReport?
     public internal(set) var kindRefinement: KindRefinement?
     public internal(set) var duplicateReport: DuplicateReport?
+    /// True when the reclaim rules could not be loaded, so no advice will come for this tree.
+    public internal(set) var reclaimRulesFailed = false
     public internal(set) var worklists: [Worklist] = []
     public internal(set) var things: ThingsResult?
     /// The cut size, in the current metric, that produced `things`.
@@ -140,6 +150,16 @@ public final class Workspace {
     public internal(set) var thingsItemTarget = 48
     public internal(set) var spectrum: SpectrumResult?
     public internal(set) var field: FieldData?
+    /// The lens generation each view result was computed for. A result for an older generation is still on screen but stale.
+    public internal(set) var thingsGeneration: Int?
+    public internal(set) var spectrumGeneration: Int?
+    public internal(set) var fieldGeneration: Int?
+    /// Counts the lens objects published so far. A new value means views computed from the lens are out of date.
+    public internal(set) var lensGeneration = 0
+    /// True while a Things, Spectrum or Field result is being computed.
+    public internal(set) var isComputingView = false
+    /// How many lens bundles have been published.
+    public private(set) var publishCount = 0
 
     // MARK: Plan and Trash
 
@@ -170,6 +190,8 @@ public final class Workspace {
 
     // MARK: Background bookkeeping
 
+    /// The node ids the selected paths last resolved to, and the tree they were resolved in.
+    @ObservationIgnored var selectionResolution: SelectionResolution?
     @ObservationIgnored var sqlTask: Task<Void, Never>?
     @ObservationIgnored var sqlToken: CancelToken?
     @ObservationIgnored var sqlBasis: SQLBasis?
@@ -192,7 +214,15 @@ public final class Workspace {
     @ObservationIgnored var refineToken: CancelToken?
     @ObservationIgnored var applyToken: CancelToken?
     @ObservationIgnored var saveTask: Task<Void, Never>?
-    @ObservationIgnored var cachedIgnore: CachedIgnore?
+    @ObservationIgnored var stages = StageCache()
+    @ObservationIgnored var viewMemo: [ViewKey: ViewResult] = [:]
+    @ObservationIgnored var inflightView: (key: ViewKey, generation: Int)?
+    @ObservationIgnored var lensThrottle: RequestThrottle?
+    @ObservationIgnored var viewThrottle: RequestThrottle?
+    @ObservationIgnored var lensBuildsStarted = 0
+    @ObservationIgnored var viewComputesStarted = 0
+    @ObservationIgnored var snapshotPolicy = SnapshotPolicy()
+    @ObservationIgnored var lastSnapshotAdopted: ContinuousClock.Instant?
     @ObservationIgnored var rulesRevision = 0
     @ObservationIgnored var noticeUndo: (@MainActor () -> Void)?
     @ObservationIgnored var noticeCounter = 0
@@ -211,6 +241,10 @@ public final class Workspace {
         volumes = environment.volumes()
         canUndoApply = executor.canUndo
         sqlHistoryEntries = Workspace.loadSQLHistory(directory)
+        lensThrottle = RequestThrottle(isBusy: { [unowned self] in isRecomputing }, onSchedule: { [unowned self] in taskEpoch += 1 },
+                                       action: { [unowned self] in scheduleLens() })
+        viewThrottle = RequestThrottle(isBusy: { [unowned self] in isComputingView }, onSchedule: { [unowned self] in taskEpoch += 1 },
+                                       action: { [unowned self] in scheduleViewResults() })
     }
 
     /// The reference time for ages, in seconds since 1970.
@@ -246,14 +280,14 @@ public final class Workspace {
     /// Sets how many things the Things list should roughly show.
     public func setThingsItemTarget(_ items: Int) {
         thingsItemTarget = max(1, items)
-        scheduleViewResults()
+        viewThrottle?.request()
     }
 
     /// Writes the query. Parsing is immediate; the lens follows on a background task.
     public func setQuery(_ text: String) {
         queryText = text
         query = Query.parse(text)
-        scheduleLens()
+        lensThrottle?.request()
     }
 
     /// The per-node visual state for renderers.
@@ -304,7 +338,7 @@ public final class Workspace {
 
     /// Recomputes ignore rules, decisions, query, Trash state and the plan on a background task.
     ///
-    /// An older run is cancelled, and only the newest result is published.
+    /// An older run is cancelled, and only the newest result is published. Stages whose inputs are unchanged are reused.
     func scheduleLens() {
         lensToken?.cancel()
         guard let tree else {
@@ -318,11 +352,17 @@ public final class Workspace {
         isRecomputing = true
         let input = LensInput(tree: tree, rules: ignoreRules, rulesRevision: rulesRevision, home: environment.homePath, query: query,
                               store: decisionStore, nodeTier: reclaimReport?.nodeTier, trashed: trashedPaths, now: now,
-                              wantsDominantKinds: colorMode == .kind, cachedIgnore: cachedIgnore, sqlNodes: sqlActiveNodes)
+                              wantsDominantKinds: colorMode == .kind, cachedIgnore: nil, sqlNodes: sqlActiveNodes, stages: stages)
         taskEpoch += 1
+        lensBuildsStarted += 1
         lensTask = Task { [weak self] in
-            let bundle = await Task.detached(priority: .userInitiated) { LensPipeline.build(input, isCancelled: { token.isCancelled }) }.value
-            guard let self, let bundle, !token.isCancelled else { return }
+            let built = await Task.detached(priority: .userInitiated) { () -> (LensBundle?, Double) in
+                let begin = DispatchTime.now().uptimeNanoseconds
+                let bundle = LensPipeline.build(input, isCancelled: { token.isCancelled })
+                return (bundle, Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6)
+            }.value
+            guard let self, let bundle = built.0, !token.isCancelled else { return }
+            self.lensThrottle?.lastDurationMs = built.1
             self.publish(bundle)
         }
     }
@@ -330,8 +370,8 @@ public final class Workspace {
     /// Publishes a finished bundle, unless the tree has moved on.
     func publish(_ bundle: LensBundle) {
         guard bundle.tree === tree else { return }
-        cachedIgnore = CachedIgnore(tree: bundle.tree, rulesRevision: bundle.rulesRevision, result: bundle.ignore)
-        lens = bundle.lens
+        publishCount += 1
+        if lens !== bundle.lens { adoptLens(bundle.lens) }
         baseLens = bundle.baseLens
         ignoreResult = bundle.ignore
         resolved = bundle.resolved
@@ -347,33 +387,121 @@ public final class Workspace {
         continueSQL()
     }
 
+    /// Makes `new` the lens on screen. Results computed from the previous lens are kept, marked stale, until new ones arrive.
+    private func adoptLens(_ new: TreeLens) {
+        lens = new
+        lensGeneration += 1
+        viewMemo = [:]
+        inflightView = nil
+    }
+
+    // MARK: - View results
+
+    /// Everything a Things, Spectrum or Field result depends on besides the lens itself.
+    struct ViewKey: Hashable {
+        var kind: LensKind
+        var focus: NodeID
+        var metric: Metric?
+        var clock: FieldClock?
+        var target: Int?
+    }
+
+    /// One computed view result.
+    enum ViewResult: @unchecked Sendable {
+        case things(ThingsResult, UInt64)
+        case spectrum(SpectrumResult)
+        case field(FieldData)
+    }
+
+    /// The key for the active lens's result, or nil when the active lens has no background result.
+    func currentViewKey() -> ViewKey? {
+        switch lensKind {
+        case .things: ViewKey(kind: .things, focus: focus, metric: metric, clock: nil, target: thingsItemTarget)
+        case .spectrum: ViewKey(kind: .spectrum, focus: focus, metric: nil, clock: nil, target: nil)
+        case .field: ViewKey(kind: .field, focus: focus, metric: nil, clock: fieldClock, target: nil)
+        default: nil
+        }
+    }
+
     /// Computes the active lens's result (Things, Spectrum or Field) on a background task.
+    ///
+    /// A result already computed for the same lens and options is reused, and a computation already running for them is left alone.
+    /// The previous result stays on screen until the new one lands.
     func scheduleViewResults() {
+        guard let key = currentViewKey(), let lens, let tree, focus >= 0, Int(focus) < tree.count, Int(focus) < lens.tree.count else {
+            viewToken?.cancel()
+            inflightView = nil
+            isComputingView = false
+            return
+        }
+        if let held = inflightView, held.key == key, held.generation == lensGeneration, isComputingView { return }
         viewToken?.cancel()
-        guard let lens, let tree, focus >= 0, Int(focus) < tree.count else { return }
-        let kind = lensKind
-        guard kind == .things || kind == .spectrum || kind == .field else { return }
+        if let memo = viewMemo[key] {
+            inflightView = nil
+            isComputingView = false
+            apply(memo, generation: lensGeneration)
+            return
+        }
         let token = CancelToken()
         viewToken = token
+        let generation = lensGeneration
+        inflightView = (key, generation)
+        isComputingView = true
         let (under, metric, clock, target) = (focus, metric, fieldClock, thingsItemTarget)
         taskEpoch += 1
+        viewComputesStarted += 1
         viewTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) { () -> (ThingsResult?, UInt64?, SpectrumResult?, FieldData?) in
-                switch kind {
+            let started = DispatchTime.now().uptimeNanoseconds
+            let result = await Task.detached(priority: .userInitiated) { () -> ViewResult in
+                let stop = { token.isCancelled }
+                switch key.kind {
                 case .things:
-                    let threshold = ThingsEngine.thresholdForApproximately(items: target, lens: lens, under: under, metric: metric)
-                    return (ThingsEngine.cut(lens: lens, under: under, threshold: threshold, metric: metric), threshold, nil, nil)
-                case .spectrum: return (nil, nil, SpectrumEngine.compute(lens: lens, under: under), nil)
-                default: return (nil, nil, nil, FieldEngine.compute(lens: lens, under: under, clock: clock, maxPoints: 150_000))
+                    let threshold = ThingsEngine.thresholdForApproximately(items: target, lens: lens, under: under, metric: metric, isCancelled: stop)
+                    return .things(ThingsEngine.cut(lens: lens, under: under, threshold: threshold, metric: metric, isCancelled: stop), threshold)
+                case .spectrum: return .spectrum(SpectrumEngine.compute(lens: lens, under: under, isCancelled: stop))
+                default: return .field(FieldEngine.compute(lens: lens, under: under, clock: clock, maxPoints: 150_000, isCancelled: stop))
                 }
             }.value
             guard let self, !token.isCancelled else { return }
-            switch kind {
-            case .things: (self.things, self.thingsThreshold) = (result.0, result.1)
-            case .spectrum: self.spectrum = result.2
-            default: self.field = result.3
-            }
+            self.viewThrottle?.lastDurationMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
+            self.viewMemo[key] = result
+            self.inflightView = nil
+            self.isComputingView = false
+            self.apply(result, generation: generation)
         }
+    }
+
+    /// Puts a view result on screen and records which lens it belongs to.
+    private func apply(_ result: ViewResult, generation: Int) {
+        switch result {
+        case .things(let value, let threshold):
+            (things, thingsThreshold, thingsGeneration) = (value, threshold, generation)
+        case .spectrum(let value):
+            (spectrum, spectrumGeneration) = (value, generation)
+        case .field(let value):
+            (field, fieldGeneration) = (value, generation)
+        }
+    }
+
+    /// Clears the view results and what remembers them. Used when the source changes, never to refresh.
+    func resetViewResults() {
+        viewToken?.cancel()
+        things = nil
+        spectrum = nil
+        field = nil
+        thingsThreshold = nil
+        (thingsGeneration, spectrumGeneration, fieldGeneration) = (nil, nil, nil)
+        viewMemo = [:]
+        inflightView = nil
+        isComputingView = false
+    }
+
+    /// Drops a kept result whose node ids don't exist in a tree of `count` nodes. Others stay until their replacement lands.
+    func dropViewResultsOutside(count: Int) {
+        if let held = things, held.items.contains(where: { $0.id >= count }) {
+            (things, thingsThreshold, thingsGeneration) = (nil, nil, nil)
+        }
+        if let held = field, let highest = held.nodes.max(), Int(highest) >= count { (field, fieldGeneration) = (nil, nil) }
     }
 
     // MARK: - Waiting and messages
@@ -382,7 +510,7 @@ public final class Workspace {
     public func settle() async {
         while true {
             let epoch = taskEpoch
-            let tasks = [scanTask, lensTask, viewTask, analysisTask, duplicatesTask, worklistTask, refineTask, saveTask, sqlTask].compactMap { $0 }
+            let tasks = [scanTask, lensThrottle?.task, viewThrottle?.task, lensTask, viewTask, analysisTask, duplicatesTask, worklistTask, refineTask, saveTask, sqlTask].compactMap { $0 }
             for task in tasks { await task.value }
             if epoch == taskEpoch { return }
         }

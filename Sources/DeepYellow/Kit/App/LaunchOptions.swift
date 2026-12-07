@@ -14,11 +14,13 @@ public struct LaunchOptions: Equatable {
     public var paths: [String] = []
     /// A real scan whose Trash mover refuses every call.
     public var readOnly = false
+    /// Serve a generated disk of this many files instead of the sample disk. Implies `--demo`.
+    public var demoFiles: Int?
 
-    /// True for `--demo` and for a `--shot` without `--read-only`: both use the demo environment.
-    public var isDemo: Bool { demo || (shot != nil && !readOnly) }
+    /// True for `--demo`, for `--demo-files` and for a `--shot` without `--read-only`: all use the demo environment.
+    public var isDemo: Bool { demo || demoFiles != nil || (shot != nil && !readOnly) }
 
-    /// Reads `--demo`, `--shot <name>`, `--out <file>` and folder paths. Unknown options (for example the ones macOS adds) are ignored.
+    /// Reads `--demo`, `--demo-files <count>`, `--shot <name>`, `--out <file>` and folder paths. Unknown options (for example the ones macOS adds) are ignored.
     public static func parse(_ arguments: [String]) -> LaunchOptions {
         var options = LaunchOptions()
         var index = 0
@@ -28,6 +30,11 @@ public struct LaunchOptions: Equatable {
             switch word {
             case "--demo": options.demo = true
             case "--read-only": options.readOnly = true
+            case "--demo-files":
+                if index < arguments.count {
+                    if let count = Int(arguments[index]), count > 0 { options.demoFiles = count }
+                    index += 1
+                }
             case "--shot": if index < arguments.count { options.shot = arguments[index]; index += 1 }
             case "--out": if index < arguments.count { options.out = arguments[index]; index += 1 }
             default: if !word.hasPrefix("-") { options.paths.append(word) }
@@ -78,7 +85,7 @@ public enum Composition {
     public static func environment(for options: LaunchOptions, demoDirectory: URL) -> WorkspaceEnvironment {
         switch moverKind(for: options) {
         case .demo:
-            var environment = WorkspaceEnvironment.demo(dataDirectory: demoDirectory)
+            var environment = WorkspaceEnvironment.demo(dataDirectory: demoDirectory, files: options.demoFiles)
             environment.previewLocation = DemoMedia.locator(in: DemoMedia.folder(in: demoDirectory))
             return environment
         case .refusing: return .live(mover: RefusingTrash(), dataDirectory: demoDirectory)

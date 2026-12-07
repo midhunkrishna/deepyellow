@@ -16,7 +16,7 @@ public final class MapModel {
     public private(set) var focusNode: NodeID = 0
     public private(set) var lastScene = SceneOutput()
     private var dominant: [UInt8] = []
-    private var approximateCache: (tree: ObjectIdentifier, kinds: [UInt8])?
+    private let approximateKinds = DominantKindCache()
     private var pendingFit = true
     private var cameraAnimation: (from: Camera, to: Camera, start: CFTimeInterval, duration: Double)?
     private var tween: (from: [NodeID: WRect], start: CFTimeInterval)?
@@ -41,15 +41,8 @@ public final class MapModel {
         style = newStyle
         selection = newSelection
         if let tree = lens?.tree {
-            if !newStyle.dominantKind.isEmpty { dominant = newStyle.dominantKind } else { dominant = approximateKinds(tree) }
+            if !newStyle.dominantKind.isEmpty { dominant = newStyle.dominantKind } else { dominant = approximateKinds.kinds(for: tree) }
         }
-    }
-
-    private func approximateKinds(_ tree: FileTree) -> [UInt8] {
-        if let cache = approximateCache, cache.tree == ObjectIdentifier(tree) { return cache.kinds }
-        let kinds = TileColoring.approximateDominantKinds(tree)
-        approximateCache = (ObjectIdentifier(tree), kinds)
-        return kinds
     }
 
     /// Creates or refreshes the layout for a view of `viewPx`, refitting the camera when the aspect or lens changed.
@@ -60,7 +53,11 @@ public final class MapModel {
         if let layout, abs(layout.worldRect.w - aspect) < 1e-3, !pendingFit { return layout }
         let rebuilt = (layout == nil || abs(layout!.worldRect.w - aspect) >= 1e-3)
         let first = layout == nil && lastScene.tiles.isEmpty
-        if rebuilt { layout = MapLayout(lens: lens, metric: metric, worldAspect: aspect, dominantKind: dominant) }
+        if rebuilt {
+            // A resize keeps the sorted child lists, which do not depend on the aspect; only the rectangles are placed again.
+            layout = layout?.resized(worldAspect: aspect, dominantKind: dominant)
+                ?? MapLayout(lens: lens, metric: metric, worldAspect: aspect, dominantKind: dominant)
+        }
         if first || pendingFit || (rebuilt && focusNode != 0) {
             camera = cameraFraming(focusNode, viewPx: viewPx)
             cameraAnimation = nil

@@ -13,6 +13,26 @@ struct Phase {
     let name: String
     let thread: Thread_
     let run: () -> Void
+    /// When set, one run returns its own time in milliseconds (a worst frame or a total) instead of being timed whole.
+    var custom: (() -> Double)?
+
+    /// Creates a phase that is timed as a whole.
+    init(name: String, thread: Thread_, run: @escaping () -> Void) {
+        self.name = name; self.thread = thread; self.run = run; custom = nil
+    }
+
+    /// Creates a phase that reports its own time.
+    static func reporting(name: String, thread: Thread_, _ custom: @escaping () -> Double) -> Phase {
+        var phase = Phase(name: name, thread: thread) {}
+        phase.custom = custom
+        return phase
+    }
+
+    /// The best time of `repeats` runs, in milliseconds.
+    func best(repeats: Int) -> Double {
+        guard let custom else { return bestMilliseconds(repeats: repeats, run) }
+        return (0..<repeats).map { _ in custom() }.min() ?? 0
+    }
 }
 
 /// Results of earlier phases that later phases take as input, plus the tree they all share.
@@ -104,7 +124,28 @@ func makePhases(_ state: PerfState) -> [Phase] {
     let dominant = TileColoring.approximateDominantKinds(tree)
     phases.append(Phase(name: "MapLayout.init + root layout (aspect 1.6)", thread: .main) { mapFrame(lens: lens, aspect: 1.6, dominant: dominant) })
     phases.append(Phase(name: "MapLayout.init + root layout, resize (aspect 1.2)", thread: .main) { mapFrame(lens: lens, aspect: 1.2, dominant: dominant) })
+    phases += renderPhases(state, dominant: dominant)
     return phases
+}
+
+/// The map and rings drawing phases, all on the main thread. `dominant` is the per-directory kind list a model would hold.
+func renderPhases(_ state: PerfState, dominant: [UInt8]) -> [Phase] {
+    let tree = state.tree
+    let ageStyle = NodeStyle(colorMode: .age, now: SyntheticTree.referenceNow)
+    let ringsKinds = DominantKindCache()
+    _ = ringsKinds.kinds(for: tree)
+    return [
+        Phase(name: "Map scene build 1600x1000, overview", thread: .main) { RenderPhases.coldScene(state, dominant: dominant, zoomed: false) },
+        Phase(name: "Map scene build 1600x1000, widest folder", thread: .main) { RenderPhases.coldScene(state, dominant: dominant, zoomed: true) },
+        Phase.reporting(name: "Map resize, 30 frames total", thread: .main) {
+            RenderPhases.sweepFrameTimes(state, dominant: dominant).reduce(0, +)
+        },
+        Phase.reporting(name: "Map resize, worst frame of 30", thread: .main) {
+            RenderPhases.sweepFrameTimes(state, dominant: dominant).max() ?? 0
+        },
+        Phase(name: "Rings colour prep per frame", thread: .main) { _ = ringsKinds.coloring(tree: tree, style: ageStyle) },
+        Phase.reporting(name: "Map hover change", thread: .main) { RenderPhases.hoverChangeMs(state, dominant: dominant) },
+    ]
 }
 
 /// Creates a map layout at `aspect` and lays out the root's first container, the part of a frame that needs no `SceneInput`.

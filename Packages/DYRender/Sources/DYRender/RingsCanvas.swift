@@ -20,6 +20,7 @@ public final class RingsCanvas: MetalCanvasView, DiskCanvas {
     private var arcs: [RingArc] = []
     private var byDepth: [[Int]] = []
     private var hover: NodeID = noNode
+    private let kindCache = DominantKindCache()
     private var appearStart: CFTimeInterval = -10
     private var reportedFocus: NodeID = noNode
     private var pipeline: MTLRenderPipelineState?
@@ -103,7 +104,7 @@ public final class RingsCanvas: MetalCanvasView, DiskCanvas {
         let geometry = RingsGeometry(viewPx: viewPx, margin: 22 * Double(target.scale))
         lastGeometry = geometry
         let fade = appearance(target.time)
-        let coloring = TileColoring(tree: lens.tree, style: style, dominantKind: style.dominantKind.isEmpty ? TileColoring.approximateDominantKinds(lens.tree) : style.dominantKind)
+        let coloring = kindCache.coloring(tree: lens.tree, style: style)
         var instances: [ArcInstance] = []
         for arc in arcs { instances.append(instance(arc, geometry, coloring, scale: target.scale, fade: fade)) }
         lastArcCount = instances.count

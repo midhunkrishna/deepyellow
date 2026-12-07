@@ -107,18 +107,12 @@ enum PatternMatcher {
         let (prefix, rest) = pattern.literalPrefix
         guard let start = tree.find(path: prefix), lens.included[Int(start)] else { return [] }
         var found: [NodeID] = []
-        expand(node: start, segments: Array(rest), index: 0, lens: lens, into: &found)
-        return found.filter { siblingsSatisfied(pattern.siblings, node: $0, tree: tree) }
-    }
-
-    /// Whether the floating pattern ends at `node`: the name and any preceding folders match.
-    static func floatingMatches(_ pattern: CompiledPattern, node: NodeID, tree: FileTree) -> Bool {
-        var current = node
-        for segment in pattern.segments.reversed() {
-            guard current > 0, case .name(let spec) = segment, matches(spec: spec, name: tree.name(current)) else { return false }
-            current = tree.parent(current)
+        let segments = rest.map { segment -> ByteSegment in
+            if case .name(let spec) = segment { return .name(ByteSpec(spec: spec)) }
+            return .anyDepth
         }
-        return siblingsSatisfied(pattern.siblings, node: node, tree: tree)
+        expand(node: start, segments: segments, index: 0, lens: lens, into: &found)
+        return found.filter { siblingsSatisfied(pattern.siblings, node: $0, tree: tree) }
     }
 
     /// Whether the node has a sibling with one of the required names (or none are required).
@@ -130,8 +124,14 @@ enum PatternMatcher {
         }
     }
 
+    /// A pattern segment compiled to byte patterns for matching tree names without allocating.
+    private enum ByteSegment {
+        case name(ByteSpec)
+        case anyDepth
+    }
+
     /// Walks the tree matching `segments` from `index`, collecting nodes where all segments are consumed.
-    private static func expand(node: NodeID, segments: [PatternSegment], index: Int, lens: TreeLens, into found: inout [NodeID]) {
+    private static func expand(node: NodeID, segments: [ByteSegment], index: Int, lens: TreeLens, into found: inout [NodeID]) {
         if index == segments.count { found.append(node); return }
         let tree = lens.tree
         switch segments[index] {
@@ -141,7 +141,7 @@ enum PatternMatcher {
                 expand(node: child, segments: segments, index: index, lens: lens, into: &found)
             }
         case .name(let spec):
-            for child in tree.children(node) where lens.included[Int(child)] && matches(spec: spec, name: tree.name(child)) {
+            for child in tree.children(node) where lens.included[Int(child)] && tree.withName(child, { spec.matches(name: $0) }) {
                 expand(node: child, segments: segments, index: index + 1, lens: lens, into: &found)
             }
         }
