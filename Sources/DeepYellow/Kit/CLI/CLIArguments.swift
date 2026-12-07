@@ -44,6 +44,7 @@ public enum CLICommand: Equatable {
     case reclaim(path: String, json: Bool)
     case spectrum(path: String, json: Bool)
     case dupes(path: String, minimumBytes: UInt64, json: Bool)
+    case shape(path: String, json: Bool)
     case sql(SQLRequest)
     case sqlSchema
 }
@@ -57,7 +58,7 @@ public struct CLIUsageError: Error, Equatable {
 
 /// Turns the words after `deepyellow` into a `CLICommand`.
 public enum CLIParser {
-    static let subcommands: Set<String> = ["things", "reclaim", "spectrum", "dupes", "sql"]
+    static let subcommands: Set<String> = ["things", "reclaim", "spectrum", "dupes", "shape", "sql"]
     /// The rows `sql` prints in the table format unless `--top` says otherwise.
     public static let defaultSQLTop = 200
     /// The smallest file the duplicate finder looks at unless `--min` says otherwise.
@@ -156,6 +157,7 @@ public enum CLIParser {
             case "things": return .things(path: path, minimumBytes: minimum, top: top, json: json)
             case "reclaim": return .reclaim(path: path, json: json)
             case "spectrum": return .spectrum(path: path, json: json)
+            case "shape": return .shape(path: path, json: json)
             default: return .dupes(path: path, minimumBytes: minimum ?? CLIParser.defaultDuplicateMinimum, json: json)
             }
         }

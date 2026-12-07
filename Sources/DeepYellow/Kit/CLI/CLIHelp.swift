@@ -44,6 +44,19 @@ public enum CLIHelp {
             JSON: {"path", "bytesHashed", "wastedBytes", "sets": [{"size", "copies", "wastedBytes",
             "paths": [...]}]}
             """
+        case "shape": return """
+            usage: deepyellow shape <path> [--json]
+
+            Counts and distributions that describe the shape of a folder tree: files, folders, depth, folder
+            widths, file sizes by power of ten, hard link and clone copies, unreadable folders, then scan
+            seconds, files per second, peak memory and core count. It prints no file or folder names and no
+            path except the one you typed, so the output is safe to send to the developer. Read-only.
+
+            JSON: {"path", "shape": {"files", "directories", "totalBytes", "nameBytes", "maxDepth",
+            "depthHistogram", "folderWidthP50", "folderWidthP90", "folderWidthP99", "folderWidthMax",
+            "foldersOverTenThousand", "fileSizeHistogram", "mayShareBlocksShare", "hardlinkDuplicates",
+            "cloneDuplicates", "unreadable"}, "run": {"scanSeconds", "filesPerSecond", "peakResidentBytes", "cores"}}
+            """
         case "sql": return """
             usage: deepyellow sql <path|--demo> "<query>" [--json | --csv] [--top N]
                    deepyellow sql --schema
@@ -69,6 +82,7 @@ public enum CLIHelp {
               deepyellow reclaim <path> [--json]
               deepyellow spectrum <path> [--json]
               deepyellow dupes <path> [--min 1mb] [--json]
+              deepyellow shape <path> [--json]
               deepyellow sql <path|--demo> "<query>" [--json | --csv] [--top N]
               deepyellow --version | --help
 
