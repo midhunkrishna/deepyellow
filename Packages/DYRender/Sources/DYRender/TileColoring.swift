@@ -67,7 +67,10 @@ public struct TileColoring {
         var result = tree.columns.kind
         let columns = tree.columns
         for index in stride(from: tree.count - 1, through: 0, by: -1) where columns.childCount[index] > 0 {
-            result[index] = result[Int(columns.firstChild[index])]
+            let first = Int(columns.firstChild[index])
+            var largest = first
+            for child in first..<(first + Int(columns.childCount[index])) where columns.allocated[child] > columns.allocated[largest] { largest = child }
+            result[index] = result[largest]
         }
         return result
     }

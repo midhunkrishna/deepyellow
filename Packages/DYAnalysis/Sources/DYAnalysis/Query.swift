@@ -7,7 +7,7 @@ public struct Query: Sendable, Equatable {
     enum Comparison: Sendable, Equatable { case greater, less }
 
     /// Node properties tested by `is:`.
-    enum Flag: Sendable, Equatable { case directory, clone, hardlink, package, dataless }
+    enum Flag: Sendable, Equatable { case directory, clone, hardlink, package, dataless, shared, unreadable }
 
     /// One test on a node.
     enum Test: Sendable, Equatable {
@@ -45,7 +45,7 @@ public struct Query: Sendable, Equatable {
     public var isEmpty: Bool { terms.isEmpty }
 
     /// Parses `size> size<`, `age> age<` (modified), `opened> opened<` (accessed), `kind:`, `ext:a,b`, `name:`, `path:`,
-    /// `is:dir|clone|hardlink|package|dataless`, `mark:keep|remove|later|none`, `safe:safe|rebuild|review|never`
+    /// `is:dir|clone|hardlink|package|dataless|shared|unreadable`, `mark:keep|remove|later|none`, `safe:safe|rebuild|review|never`
     /// and bare words (name or path). `-` negates a term. Never fails: malformed terms go in `errors`.
     public static func parse(_ text: String) -> Query {
         var query = Query(text: text, errors: [], terms: [])
@@ -133,7 +133,8 @@ public struct Query: Sendable, Equatable {
         case "name": return .name(Array(lowered.utf8))
         case "path": return needle(value)
         case "is":
-            let flags: [String: Flag] = ["dir": .directory, "clone": .clone, "hardlink": .hardlink, "package": .package, "dataless": .dataless]
+            let flags: [String: Flag] = ["dir": .directory, "clone": .clone, "hardlink": .hardlink, "package": .package, "dataless": .dataless,
+                                       "shared": .shared, "unreadable": .unreadable]
             guard let flag = flags[lowered] else { throw ParseError(message: "unknown property") }
             return .flag(flag)
         case "mark":

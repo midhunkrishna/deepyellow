@@ -92,3 +92,21 @@ final class QueryTests: XCTestCase {
         XCTAssertNil(QueryEngine.matches(Query.parse("size>1"), tree: big, context: QueryContext(), isCancelled: { true }))
     }
 }
+
+final class SharedAndUnreadableQueryTests: XCTestCase {
+    /// `is:shared` matches files that share blocks, `is:unreadable` matches flagged directories.
+    func testSharedAndUnreadableTerms() throws {
+        let builder = TreeBuilder(rootPath: "/t")
+        builder.add(parent: 0, name: "shared.bin", record: NodeRecord(allocated: 1000, privateBytes: 400, flags: .mayShareBlocks))
+        builder.add(parent: 0, name: "plain.bin", record: NodeRecord(allocated: 1000))
+        builder.add(parent: 0, name: "locked", record: NodeRecord(flags: [.directory, .unreadable]))
+        let tree = builder.freeze()
+        func names(_ text: String) throws -> Set<String> {
+            let flags = try XCTUnwrap(QueryEngine.matches(Query.parse(text), tree: tree, context: QueryContext(now: 0), isCancelled: { false }))
+            return Set(flags.indices.filter { flags[$0] }.map { tree.name(NodeID($0)) })
+        }
+        XCTAssertEqual(try names("is:shared"), ["shared.bin"])
+        XCTAssertEqual(try names("is:unreadable"), ["locked"])
+        XCTAssertTrue(Query.parse("is:shared is:unreadable").errors.isEmpty)
+    }
+}

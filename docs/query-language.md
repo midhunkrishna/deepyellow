@@ -26,6 +26,8 @@ The query is the quick filter that works in every view as you type. For joins, g
 | `path:Library/Caches` | With a `/`, the full path contains the text |
 | `is:dir` | Is a folder: matches every file inside a matching folder |
 | `is:clone` | Shares its data with an APFS clone |
+| `is:shared` | Is a file whose allocated size includes blocks shared with other files, such as a partly changed clone |
+| `is:unreadable` | Is a folder the scan could not read |
 | `is:hardlink` | Is a hard link |
 | `is:package` | Is a package such as an app or a library bundle |
 | `is:dataless` | Is an iCloud placeholder that is not stored here |

@@ -194,16 +194,25 @@ extension Workspace {
         switch ReclaimEngine.rules {
         case .success(let loaded): rules = loaded
         case .failure(let error):
-            analysis = [.reclaim: .cancelled, .ownership: .idle, .kinds: .idle, .duplicates: .idle]
+            analysis = [.sharedBlocks: .idle, .reclaim: .cancelled, .ownership: .idle, .kinds: .idle, .duplicates: .idle]
             post("Rules could not be loaded: \(error)")
             return
         }
         let token = CancelToken()
         analysisToken = token
         let (home, catalog, reader, minimum) = (environment.homePath, environment.appCatalog, environment.reader, environment.kindRefinementMinimumSize)
-        analysis = [.reclaim: .running(fraction: nil), .ownership: .idle, .kinds: .idle, .duplicates: .idle]
+        let extents = environment.extentSource
+        let needsSizing = extents != nil && !tree.meta.sharedBlocksCounted && !SharedBlockAttributor.candidates(in: tree).isEmpty
+        analysis = [.sharedBlocks: needsSizing ? .running(fraction: 0) : .idle, .reclaim: needsSizing ? .idle : .running(fraction: nil),
+                    .ownership: .idle, .kinds: .idle, .duplicates: .idle]
         taskEpoch += 1
         analysisTask = Task { [weak self] in
+            var tree = tree
+            if needsSizing, let extents {
+                guard let sized = await self?.countSharedBlocks(in: tree, extents: extents, token: token) else { self?.markCancelled(token); return }
+                tree = sized
+                self?.analysis[.reclaim] = .running(fraction: nil)
+            }
             let first = await Task.detached(priority: .utility) { () -> (TreeLens, ReclaimReport?) in
                 let lens = TreeLens(tree: tree)
                 return (lens, ReclaimEngine.analyze(lens: lens, home: home, rules: rules, isCancelled: { token.isCancelled }))
@@ -235,6 +244,33 @@ extension Workspace {
             self.analysis[.kinds] = .done
             self.scheduleLens()
         }
+    }
+
+    /// Counts shared blocks once on a background task and, unless cancelled or stale, puts the resized tree on screen.
+    ///
+    /// Returns the resized tree, or nil when the stage was cancelled. Node ids are unchanged, so ids held elsewhere (selection, SQL
+    /// results, reports) stay valid; the stages that follow start from the returned tree. The result is cached when the scan came from a path.
+    private func countSharedBlocks(in tree: FileTree, extents: @escaping @Sendable (String) -> [PhysicalExtent]?, token: CancelToken) async -> FileTree? {
+        let gate = ProgressGate()
+        let sized = await Task.detached(priority: .utility) { () -> FileTree? in
+            guard let result = SharedBlockAttributor.attribute(tree: tree, extents: extents, progress: { fraction in
+                guard gate.accept(fraction) else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, case .running(let last) = self.analysis[.sharedBlocks], fraction >= (last ?? 0) else { return }
+                    self.analysis[.sharedBlocks] = .running(fraction: fraction)
+                }
+            }, isCancelled: { token.isCancelled }) else { return nil }
+            return tree.replacingSizes(result.attributed, unmapped: result.unmapped)
+        }.value
+        guard !token.isCancelled, let sized, self.tree === tree else { return nil }
+        if sqlResult?.tree === tree { sqlResult?.tree = sized }
+        self.tree = sized
+        focus = nearestNode(to: focusPath, in: sized)
+        refreshSelection()
+        analysis[.sharedBlocks] = .done
+        scheduleLens()
+        if environment.savesScanCache, case .path(let root)? = source { saveCache(sized, root: root) }
+        return sized
     }
 
     /// Marks running stages cancelled if `token` is the current chain's.
@@ -273,7 +309,9 @@ extension Workspace {
                 }, isCancelled: { token.isCancelled })
             }.value
             guard let self else { return }
-            guard !token.isCancelled, self.tree?.count == tree.count else {
+            // Both tree swaps (sizes, kinds) keep every node id, so the same node count and root path mean the report's ids
+            // still name the same files.
+            guard !token.isCancelled, let current = self.tree, current.count == tree.count, current.path(current.root) == tree.path(tree.root) else {
                 if self.analysis[.duplicates] != .done { self.analysis[.duplicates] = .cancelled }
                 return
             }

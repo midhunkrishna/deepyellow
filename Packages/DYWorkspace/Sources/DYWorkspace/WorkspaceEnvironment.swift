@@ -59,6 +59,8 @@ public struct WorkspaceEnvironment: Sendable {
     public var savesScanCache = true
     /// Files at least this large that are still `other` get their header read during kind refinement.
     public var kindRefinementMinimumSize: UInt64 = 1_000_000
+    /// Reads a file's physical extents for the shared-blocks stage. Nil skips the stage, as in the sample disk.
+    public var extentSource: (@Sendable (String) -> [PhysicalExtent]?)?
     /// Smallest file the duplicate search considers.
     public var duplicateMinimumSize: UInt64 = 1_000_000
     /// Where to read preview content for a file whose own path doesn't exist, as in the sample disk. Nil (the default) previews the file at its own path.
@@ -96,7 +98,7 @@ public struct WorkspaceEnvironment: Sendable {
     /// The environment for a real session. `mover` is supplied by the app's entry point.
     public static func live(mover: TrashMoving, home: String = NSHomeDirectory(),
                             dataDirectory: URL = WorkspaceEnvironment.defaultDataDirectory()) -> WorkspaceEnvironment {
-        WorkspaceEnvironment(
+        var environment = WorkspaceEnvironment(
             homePath: home, dataDirectory: dataDirectory, mover: mover, appCatalog: SystemAppCatalog(),
             reader: LocalFileReader(), probe: LiveReclaimProbe(), clock: { Date() },
             startScan: { root in
@@ -105,6 +107,8 @@ public struct WorkspaceEnvironment: Sendable {
             },
             volumeForRoot: { root in VolumeInfo.mounted().first { $0.path == root } },
             volumes: { VolumeInfo.mounted() })
+        environment.extentSource = { ExtentMap().extents(path: $0) }
+        return environment
     }
 }
 

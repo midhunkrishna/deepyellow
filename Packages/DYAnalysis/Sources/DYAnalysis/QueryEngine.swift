@@ -94,6 +94,8 @@ public enum QueryEngine {
             case .clone: return flags & (NodeFlags.cloneDuplicate.rawValue | NodeFlags.mayShareBlocks.rawValue) != 0
             case .hardlink: return flags & NodeFlags.hardlinkDuplicate.rawValue != 0
             case .dataless: return flags & NodeFlags.dataless.rawValue != 0
+            case .shared: return flags & NodeFlags.directory.rawValue == 0 && (columns.diskBytes.isEmpty ? columns.allocated[node] : columns.diskBytes[node]) > columns.privateBytes[node]
+            case .unreadable: return flags & NodeFlags.unreadable.rawValue != 0
             }
         case .mark(let mark):
             return (context.decisions.isEmpty ? 0 : context.decisions[node]) == mark

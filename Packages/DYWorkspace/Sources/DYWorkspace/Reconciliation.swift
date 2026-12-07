@@ -31,7 +31,20 @@ public struct Reconciliation: Equatable, Sendable {
     public var hardlinkBytesSaved: UInt64
     /// Bytes shared between APFS clones that the scan counted once.
     public var cloneBytesSaved: UInt64
+    /// Bytes counted in more than one file because partly changed clones share blocks. Counted in each file.
+    public var sharedBytes: UInt64
+    /// Bytes saved by counting each shared block once: Finder's total minus the scanned total. Zero until `sharedBlocksCounted`.
+    public var sharedSavedBytes: UInt64
+    /// True once sizes count shared blocks once. False while the stage runs, and if it was cancelled.
+    public var sharedBlocksCounted: Bool
+    /// How much the scan holds beyond the volume's used space. Zero when it holds less. Until `sharedBlocksCounted`, these
+    /// bytes were counted more than once because files share blocks.
+    public var countedMoreThanOnceBytes: UInt64
     public var unreadableDirectories: Int
+    /// Unreadable directories by reason: blocked by macOS privacy settings, refused by ownership or mode bits, or other.
+    public var unreadablePrivacy: Int
+    public var unreadablePermissions: Int
+    public var unreadableOther: Int
     /// True when Full Disk Access was missing, so `unreadableDirectories` is likely an undercount.
     public var limitedByPermissions: Bool
     /// What the scan found in total, before hiding, filtering and removal.
@@ -69,15 +82,39 @@ public struct Reconciliation: Equatable, Sendable {
                 ? "Not in this scan: local snapshots, purgeable space, other users and system files."
                 : "The scan holds more than the volume reports as used, usually because it includes shared data."
         }
+        let split = unreadableSplit(sample: sample, meta: meta)
         return Reconciliation(
             visibleBytes: lens.size.first ?? 0, visibleFiles: UInt64(lens.files.first ?? 0),
             hiddenBytes: lens.hiddenBytes, hiddenFiles: lens.hiddenFiles, hiddenByRule: lines,
             filteredBytes: lens.filteredBytes, filteredFiles: lens.filteredFiles, removedThisSessionBytes: lens.removedBytes,
             hardlinkBytesSaved: sample?.hardlinkBytesSaved ?? meta.hardlinkBytesSaved,
             cloneBytesSaved: sample?.cloneBytesSaved ?? meta.cloneBytesSaved,
-            unreadableDirectories: sample?.unreadableDirectories ?? meta.unreadableDirectories,
+            sharedBytes: meta.sharedBytes, sharedSavedBytes: meta.sharedSavedBytes, sharedBlocksCounted: meta.sharedBlocksCounted,
+            countedMoreThanOnceBytes: countedMoreThanOnce(remainder: remainder),
+            unreadableDirectories: split.privacy + split.permissions + split.other,
+            unreadablePrivacy: split.privacy, unreadablePermissions: split.permissions, unreadableOther: split.other,
             limitedByPermissions: meta.limitedByPermissions, scannedBytes: scanned,
             volumeTotal: volumeInfo?.total, volumeAvailable: volumeInfo?.available,
             remainderBytes: remainder, remainderLabel: label, usesSampleValues: sample != nil)
+    }
+
+    /// The unreadable-by-reason counts, always adding up to the total shown. A total with no matching reasons, such as a
+    /// sample's, appears as "other".
+    private static func unreadableSplit(sample: SampleLedger?, meta: ScanMeta) -> (privacy: Int, permissions: Int, other: Int) {
+        if let sample { return (0, 0, sample.unreadableDirectories) }
+        return normalizedSplit(total: meta.unreadableDirectories, privacy: meta.unreadablePrivacy,
+                               permissions: meta.unreadablePermissions, other: meta.unreadableOther)
+    }
+
+    /// Makes the three reasons add up to the total: whatever the reasons don't cover goes to "other".
+    static func normalizedSplit(total: Int, privacy: Int, permissions: Int, other: Int) -> (privacy: Int, permissions: Int, other: Int) {
+        let privacy = max(0, privacy), permissions = max(0, permissions)
+        return (privacy, permissions, max(0, total - privacy - permissions, other))
+    }
+
+    /// How far the scan overshoots the volume's used space, given the remainder. Zero when the remainder is positive or unknown.
+    static func countedMoreThanOnce(remainder: Int64?) -> UInt64 {
+        guard let remainder, remainder < 0 else { return 0 }
+        return UInt64(clamping: -remainder)
     }
 }

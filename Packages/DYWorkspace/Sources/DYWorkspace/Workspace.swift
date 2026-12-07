@@ -28,7 +28,18 @@ public enum LensKind: String, CaseIterable, Sendable {
 
 /// The slow, cancellable analyses that run after a scan.
 public enum AnalysisStage: String, CaseIterable, Sendable {
-    case reclaim, ownership, kinds, duplicates
+    case sharedBlocks, reclaim, ownership, kinds, duplicates
+
+    /// The words shown while the stage runs.
+    public var title: String {
+        switch self {
+        case .sharedBlocks: "Counting shared blocks once"
+        case .reclaim: "Finding what can be reclaimed"
+        case .ownership: "Finding who owns each folder"
+        case .kinds: "Reading file types"
+        case .duplicates: "Searching for duplicates"
+        }
+    }
 }
 
 /// What one analysis is doing. `fraction` is nil when the stage can't say how far along it is.
@@ -110,6 +121,8 @@ public final class Workspace {
     public internal(set) var selectionCount = 0
     /// Bytes under the selection, counting each byte once even when a folder and its contents are both selected.
     public internal(set) var selectionBytes: UInt64 = 0
+    /// The note about shared space for a single selected item, or nil.
+    public internal(set) var selectionSharedNote: String?
     /// The path last clicked, which the preview shows.
     public internal(set) var primarySelectionPath: String?
 

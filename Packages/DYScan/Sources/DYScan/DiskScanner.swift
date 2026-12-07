@@ -71,9 +71,7 @@ public final class DiskScanner: @unchecked Sendable {
         workers.wait()
 
         partial.withLock { $0 = assembler.skippedDirectories > 0 }
-        let meta = ScanMeta(rootPath: options.root, scannedAt: Date(), duration: reporter.elapsed(),
-                            unreadableDirectories: assembler.unreadable, limitedByPermissions: assembler.permissionDenied,
-                            hardlinkBytesSaved: assembler.hardlinkBytesSaved, cloneBytesSaved: assembler.cloneBytesSaved)
+        let meta = assembler.makeMeta(rootPath: options.root, duration: reporter.elapsed())
         continuation.yield(.finished(assembler.builder.freeze(meta: meta)))
     }
 
@@ -152,8 +150,7 @@ struct ProgressReporter {
         // A snapshot stalls the aggregator, so wait at least eight times as long as the last one took.
         guard now - lastSnapshot >= max(.seconds(options.snapshotInterval), snapshotCost * 8) else { return }
         let begun = ContinuousClock.now
-        let meta = ScanMeta(rootPath: options.root, duration: Self.seconds(now - started),
-                            unreadableDirectories: assembler.unreadable, limitedByPermissions: assembler.permissionDenied)
+        let meta = assembler.makeMeta(rootPath: options.root, duration: Self.seconds(now - started))
         continuation.yield(.snapshot(assembler.builder.snapshot(maxNodes: options.snapshotMaxNodes, meta: meta)))
         snapshotCost = ContinuousClock.now - begun
         lastSnapshot = ContinuousClock.now

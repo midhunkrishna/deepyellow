@@ -174,9 +174,22 @@ struct LedgerSheet: View {
                     if r.filteredBytes > 0 { line("Filtered out by the query", Format.bytes(r.filteredBytes)) }
                     if r.removedThisSessionBytes > 0 { line("Moved to Trash this session", Format.bytes(r.removedThisSessionBytes)) }
                     Divider().overlay(Theme.hairline)
-                    line("Hard links counted once", "saves \(Format.bytes(r.hardlinkBytesSaved))")
-                    line("Clones counted once", "saves \(Format.bytes(r.cloneBytesSaved))")
+                    line("Hard links and whole clones: counted once", "saves \(Format.bytes(r.hardlinkBytesSaved + r.cloneBytesSaved))")
+                    if r.sharedBlocksCounted {
+                        if r.sharedSavedBytes > 0 {
+                            line("Shared blocks counted once", "saves \(Format.bytes(r.sharedSavedBytes)) against Finder's figure")
+                        }
+                    } else if r.countedMoreThanOnceBytes > 0 {
+                        line("Counted more than once", Format.bytes(r.countedMoreThanOnceBytes))
+                        Text("The scan holds more than the volume reports as used because files that share blocks are each counted in full.")
+                            .font(.system(size: 11)).foregroundStyle(Theme.textMuted).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     line("Unreadable folders", r.unreadableDirectories == 0 ? "none" : Format.count(r.unreadableDirectories))
+                    if r.unreadableDirectories > 0 {
+                        if r.unreadablePermissions > 0 { line("   Owned by the system or another user", Format.count(r.unreadablePermissions), dim: true) }
+                        if r.unreadablePrivacy > 0 { line("   " + ScanNoticeText.privacyRowLabel(fullDiskAccessGranted: shell.fullDiskAccess == .granted), Format.count(r.unreadablePrivacy), dim: true) }
+                        if r.unreadableOther > 0 { line("   Failed for another reason", Format.count(r.unreadableOther), dim: true) }
+                    }
                     if let total = r.volumeTotal {
                         Divider().overlay(Theme.hairline)
                         line("Volume size", Format.bytes(total) + (r.usesSampleValues ? " (sample values)" : ""))

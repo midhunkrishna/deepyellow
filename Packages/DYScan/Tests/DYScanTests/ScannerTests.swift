@@ -306,6 +306,9 @@ final class ScannerTests: XCTestCase {
         var seen = Set<String>()
         for child in tree.children(0) { XCTAssertTrue(seen.insert(tree.name(child)).inserted, "duplicate top-level name \(tree.name(child))") }
         let volume = VolumeInfo.mounted().first { $0.path == "/" }
-        if let volume { XCTAssertLessThan(tree.allocated(0), volume.total) }
+        if let volume {
+            XCTAssertLessThan(tree.allocated(0) - tree.meta.sharedBytes, volume.total)
+            print("whole disk: total=\(tree.allocated(0)) shared=\(tree.meta.sharedBytes) volume=\(volume.total)")
+        }
     }
 }

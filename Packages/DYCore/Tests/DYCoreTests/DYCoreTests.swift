@@ -2,6 +2,27 @@ import XCTest
 @testable import DYCore
 
 final class FileTreeTests: XCTestCase {
+
+    /// Resizing so that sibling order would reverse leaves every id on the same path, parent, name and child range.
+    func testReplacingSizesKeepsNodeIds() throws {
+        let tree = sampleTree()
+        let big = try XCTUnwrap((0..<tree.count).first { tree.name(NodeID($0)) == "big.mov" })
+        let sized = tree.replacingSizes([NodeID(big): 10], unmapped: 0)
+        XCTAssertEqual(sized.count, tree.count)
+        for id in 0..<tree.count {
+            let node = NodeID(id)
+            XCTAssertEqual(sized.path(node), tree.path(node))
+            XCTAssertEqual(sized.parent(node), tree.parent(node))
+            XCTAssertEqual(sized.name(node), tree.name(node))
+            XCTAssertEqual(sized.children(node), tree.children(node))
+            let kids = sized.children(node)
+            if !kids.isEmpty { XCTAssertEqual(sized.allocated(node), kids.map { sized.allocated($0) }.reduce(0, +)) }
+        }
+        XCTAssertEqual(sized.allocated(NodeID(big)), 10)
+        XCTAssertEqual(sized.diskBytes(NodeID(big)), 300)
+        let small = try XCTUnwrap((0..<tree.count).first { tree.name(NodeID($0)) == "small.txt" })
+        XCTAssertGreaterThan(sized.allocated(NodeID(small)), sized.allocated(NodeID(big)), "sizes now out of sibling order")
+    }
     /// Builds `/a/{big.mov 300, small.txt 50}` and `/b/c/deep.zip 100` with zero-size directories.
     private func sampleTree() -> FileTree {
         let builder = TreeBuilder(rootPath: "/")
@@ -160,4 +181,33 @@ final class FileKindClassifierTests: XCTestCase {
 
 private extension FileTree {
     func childCount(of id: NodeID) -> Int { children(id).count }
+}
+
+final class SharedSpaceTests: XCTestCase {
+    /// Shared bytes are allocated minus private, summed up the tree.
+    func testSharedBytesRollUp() {
+        let builder = TreeBuilder(rootPath: "/t")
+        let dir = builder.add(parent: 0, name: "d", record: NodeRecord(flags: .directory))
+        let file = builder.add(parent: dir, name: "f", record: NodeRecord(allocated: 1000, privateBytes: 300, flags: .mayShareBlocks))
+        builder.add(parent: dir, name: "g", record: NodeRecord(allocated: 500))
+        let tree = builder.freeze()
+        XCTAssertEqual(tree.sharedBytes(0), 700)
+        XCTAssertEqual(tree.sharedBytes(tree.find(path: "/t/d")!), 700)
+        XCTAssertEqual(tree.sharedBytes(tree.find(path: "/t/d/f")!), 700)
+        XCTAssertEqual(tree.sharedBytes(tree.find(path: "/t/d/g")!), 0)
+        _ = file
+    }
+
+    /// Notes follow the stage: nothing before it, a warning while it runs, plain sentences once it is done.
+    func testNoteWordingByState() {
+        let gb: UInt64 = 1_000_000_000
+        XCTAssertNil(SharedSpaceNote.text(size: gb, diskBytes: gb, privateBytes: gb - 50_000_000, isFolder: false, state: .counted))
+        XCTAssertNil(SharedSpaceNote.text(size: gb, diskBytes: 2 * gb, privateBytes: gb, isFolder: true, state: .unavailable))
+        XCTAssertEqual(SharedSpaceNote.text(size: gb, diskBytes: 2 * gb, privateBytes: gb, isFolder: true, state: .counting),
+                       "Sizes here may count shared blocks more than once. Counting them once now.")
+        XCTAssertEqual(SharedSpaceNote.text(size: gb, diskBytes: 2 * gb, privateBytes: gb, isFolder: true, state: .counted),
+                       "\(Format.bytes(gb)) on disk. Finder shows \(Format.bytes(2 * gb)) because files in here share blocks.")
+        let file = SharedSpaceNote.text(size: gb / 4, diskBytes: gb, privateBytes: gb / 4, isFolder: false, state: .counted)
+        XCTAssertEqual(file, "\(Format.bytes(gb)) file. \(Format.bytes(gb / 4)) is counted here; the rest is shared with other files and counted once. Removing this file alone frees \(Format.bytes(gb / 4)).")
+    }
 }
