@@ -66,6 +66,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// Saves marks that are still waiting to be written before the app quits.
+    public func applicationWillTerminate(_ notification: Notification) {
+        shell.workspace.flushDecisions()
+    }
+
     /// Creates the main window with the toolbar-less, full-size-content look.
     private func makeWindow() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860),

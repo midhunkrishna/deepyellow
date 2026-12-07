@@ -24,12 +24,27 @@ public final class DecisionStore: @unchecked Sendable {
     private var undoStack: [[Change]] = []
     private var redoStack: [[Change]] = []
     private var counter = 0
+    /// True while the latest entries haven't reached the file. Guarded by `lock`.
+    private var dirty = false
+    /// True while a delayed write is queued. Guarded by `lock`.
+    private var writeScheduled = false
+    /// Serialises file writes, so an older snapshot can never land after a newer one.
+    private let writer = DispatchQueue(label: "deepyellow.decisions.writer", qos: .utility)
+    /// The longest a change waits before it is written.
+    static let saveDelay: TimeInterval = 0.3
 
     /// Opens the store at `fileURL`, or an in-memory store when nil. An unreadable file is set aside, not overwritten.
     public init(fileURL: URL?) {
         self.fileURL = fileURL
         if let fileURL { entries = Self.load(fileURL) }
     }
+
+    /// Writes any pending change now and returns once it is on disk. Call before reading the file or letting go of the store.
+    public func flush() {
+        writer.sync { writePending() }
+    }
+
+    deinit { flush() }
 
     /// Increases on every change, undo and redo, so callers can tell when to re-resolve.
     public var version: Int { lock.withLock { counter } }
@@ -98,10 +113,26 @@ public final class DecisionStore: @unchecked Sendable {
         for change in changes { entries[change.path] = forward ? change.after : change.before }
     }
 
-    /// Bumps the version and saves. Caller holds the lock.
+    /// Bumps the version and queues a save. Caller holds the lock.
     private func commit() {
         counter += 1
-        guard let fileURL, let data = try? JSONEncoder().encode(Persisted(entries: entries)) else { return }
+        guard fileURL != nil else { return }
+        dirty = true
+        guard !writeScheduled else { return }
+        writeScheduled = true
+        writer.asyncAfter(deadline: .now() + Self.saveDelay) { [weak self] in self?.writePending() }
+    }
+
+    /// Writes the latest entries if they changed since the last write. Runs on `writer`; encodes outside the lock and
+    /// replaces the file in one rename, so a reader never sees a partial file.
+    private func writePending() {
+        let snapshot: [String: DecisionEntry]? = lock.withLock {
+            writeScheduled = false
+            guard dirty else { return nil }
+            dirty = false
+            return entries
+        }
+        guard let snapshot, let fileURL, let data = try? JSONEncoder().encode(Persisted(entries: snapshot)) else { return }
         try? data.write(to: fileURL, options: .atomic)
     }
 

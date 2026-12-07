@@ -150,3 +150,56 @@ final class DecisionStoreTests: XCTestCase {
         XCTAssertEqual(store.resolve(tree: tree).removeRoots, 1)
     }
 }
+
+final class DecisionStoreSavingTests: XCTestCase {
+    private let tree = makeTree([("/h/a.txt", file(1)), ("/h/b.txt", file(2)), ("/h/c.txt", file(3))])
+
+    func testRapidChangesCoalesceAndFlushWritesTheLatestState() throws {
+        let box = try Sandbox()
+        defer { box.tearDown() }
+        let url = URL(fileURLWithPath: box.path("decisions.json"))
+        let store = DecisionStore(fileURL: url)
+        store.set(.remove, paths: ["/h/a.txt"], tree: tree)
+        store.set(.keep, paths: ["/h/b.txt"], tree: tree)
+        store.set(.later, paths: ["/h/c.txt"], tree: tree)
+        store.flush()
+        let reopened = DecisionStore(fileURL: url)
+        let resolved = reopened.resolve(tree: tree)
+        XCTAssertEqual(resolved.removeRoots, 1)
+        XCTAssertEqual(resolved.undecided, 0)
+        XCTAssertEqual(resolved.keepBytes, 2)
+    }
+
+    func testChangeIsWrittenWithoutFlushWithinAShortWhile() throws {
+        let box = try Sandbox()
+        defer { box.tearDown() }
+        let url = URL(fileURLWithPath: box.path("decisions.json"))
+        let store = DecisionStore(fileURL: url)
+        store.set(.remove, paths: ["/h/a.txt"], tree: tree)
+        let deadline = Date().addingTimeInterval(5)
+        while !FileManager.default.fileExists(atPath: url.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        withExtendedLifetime(store) {}
+    }
+
+    func testReleasingTheStoreWritesPendingChange() throws {
+        let box = try Sandbox()
+        defer { box.tearDown() }
+        let url = URL(fileURLWithPath: box.path("decisions.json"))
+        var store: DecisionStore? = DecisionStore(fileURL: url)
+        store?.set(.keep, paths: ["/h/b.txt"], tree: tree)
+        store = nil
+        XCTAssertEqual(DecisionStore(fileURL: url).resolve(tree: tree).keepBytes, 2)
+    }
+
+    func testFileWrittenByTheOldFormatLoads() throws {
+        let box = try Sandbox()
+        defer { box.tearDown() }
+        let node = tree.find(path: "/h/a.txt")!
+        let entry = DecisionEntry(decision: .remove, fingerprint: Fingerprint(tree: tree, node: node))
+        struct Old: Codable { var format = 1; var entries: [String: DecisionEntry] }
+        let url = URL(fileURLWithPath: box.path("decisions.json"))
+        try JSONEncoder().encode(Old(entries: ["/h/a.txt": entry])).write(to: url)
+        XCTAssertEqual(DecisionStore(fileURL: url).resolve(tree: tree).removeBytes, 1)
+    }
+}

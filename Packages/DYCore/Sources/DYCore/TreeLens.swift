@@ -110,24 +110,46 @@ public final class TreeLens: @unchecked Sendable {
     }
 
     /// For each node, the raw value of the `FileKind` holding the most bytes beneath it. Files report their own kind.
+    ///
+    /// Walks the tree depth first with one tally of per-kind bytes for each level of depth, so the extra memory depends on
+    /// how deep the tree is, not on how many nodes it has. A folder's tally is added to its parent's when it closes.
     public func dominantKinds() -> [UInt8] {
         let count = tree.count
-        let kinds = FileKind.allCases.count
-        var totals = [UInt64](repeating: 0, count: count * kinds)
         var result = [UInt8](repeating: FileKind.other.rawValue, count: count)
+        guard count > 0 else { return result }
         let columns = tree.columns
-        for index in stride(from: count - 1, through: 0, by: -1) {
-            if columns.childCount[index] == 0 {
-                result[index] = columns.kind[index]
-                totals[index * kinds + Int(columns.kind[index])] = size[index]
+        let kinds = FileKind.allCases.count
+        var folders: [Int] = [], nextChild: [Int] = [], tallies = [UInt64](repeating: 0, count: kinds)
+        if columns.childCount[0] == 0 {
+            result[0] = columns.kind[0]
+            return result
+        }
+        folders.append(0)
+        nextChild.append(0)
+        while let folder = folders.last {
+            let level = folders.count - 1
+            let position = nextChild[level]
+            if position < Int(columns.childCount[folder]) {
+                nextChild[level] = position + 1
+                let child = Int(columns.firstChild[folder]) + position
+                if columns.childCount[child] == 0 {
+                    result[child] = columns.kind[child]
+                    tallies[level * kinds + Int(columns.kind[child])] &+= size[child]
+                } else {
+                    folders.append(child)
+                    nextChild.append(0)
+                    if tallies.count < folders.count * kinds { tallies.append(contentsOf: repeatElement(0, count: kinds)) }
+                }
             } else {
                 var best = 0
-                for kind in 0..<kinds where totals[index * kinds + kind] > totals[index * kinds + best] { best = kind }
-                result[index] = UInt8(best)
-            }
-            if index > 0 {
-                let parent = Int(columns.parent[index])
-                for kind in 0..<kinds { totals[parent * kinds + kind] &+= totals[index * kinds + kind] }
+                for kind in 0..<kinds where tallies[level * kinds + kind] > tallies[level * kinds + best] { best = kind }
+                result[folder] = UInt8(best)
+                if level > 0 {
+                    for kind in 0..<kinds { tallies[(level - 1) * kinds + kind] &+= tallies[level * kinds + kind] }
+                }
+                for kind in 0..<kinds { tallies[level * kinds + kind] = 0 }
+                folders.removeLast()
+                nextChild.removeLast()
             }
         }
         return result
