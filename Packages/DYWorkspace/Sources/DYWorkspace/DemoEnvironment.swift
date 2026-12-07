@@ -111,7 +111,7 @@ enum DemoDisk {
 
     /// Builds the sample tree. Deterministic.
     static func make() -> FileTree {
-        let base = SyntheticTree.make()
+        let base = SyntheticTree.make(natural: true)
         let builder = TreeBuilder(rootPath: "/", rootRecord: record(base, 0, flagsToAdd: []))
         var mapped = [NodeID](repeating: 0, count: base.count)
         for index in 1..<base.count {

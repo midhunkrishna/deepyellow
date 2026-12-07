@@ -12,7 +12,7 @@ struct TileUniforms {
     var removeColor: SIMD4<Float>, keepColor: SIMD4<Float>, laterColor: SIMD4<Float>, text: SIMD4<Float>
 }
 
-/// Draws instanced SDF rounded rects. Reusable for any canvas that wants lit tiles.
+/// Draws instanced SDF rounded rects in flat colour.
 public final class TileRenderer {
     private let pipeline: MTLRenderPipelineState
     private let ring: BufferRing
