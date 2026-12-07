@@ -187,10 +187,13 @@ struct LensHeadline: View {
 }
 
 /// A centred message for a lens that has nothing to show yet.
-struct LensPlaceholder: View {
+public struct LensPlaceholder: View {
     let message: String
 
-    var body: some View {
+    /// Creates a placeholder with the message.
+    public init(message: String) { self.message = message }
+
+    public var body: some View {
         Text(message).font(.system(size: 13)).foregroundStyle(Theme.textMuted)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

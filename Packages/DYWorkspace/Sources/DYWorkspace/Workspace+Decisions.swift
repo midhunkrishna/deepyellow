@@ -364,10 +364,16 @@ extension Workspace {
         }
     }
 
+    /// Writes any marks still waiting to be saved, so the decisions file is current before Apply or quit.
+    public func flushDecisions() {
+        decisionStore.flush()
+    }
+
     /// Moves the plan's items to the Trash. Returns nil when Apply isn't allowed.
     @discardableResult
     public func applyPlan() async -> ExecutionReport? {
         guard canApply, let plan, let tree else { return nil }
+        decisionStore.flush()
         refineToken?.cancel()
         let token = CancelToken()
         applyToken = token

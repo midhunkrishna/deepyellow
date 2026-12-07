@@ -12,7 +12,8 @@ let package = Package(
     name: "DeepYellow",
     platforms: [.macOS(.v15)],
     products: [
-        .executable(name: "DeepYellow", targets: ["DeepYellow"])
+        .executable(name: "DeepYellow", targets: ["DeepYellow"]),
+        .executable(name: "dy-perf", targets: ["dy-perf"]),
     ],
     dependencies: libraries.map { .package(path: "Packages/\($0)") },
     targets: [
@@ -26,6 +27,12 @@ let package = Package(
             name: "DeepYellow",
             dependencies: ["DeepYellowKit"],
             path: "Sources/DeepYellow/Main",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .executableTarget(
+            name: "dy-perf",
+            dependencies: ["DYCore", "DYAnalysis", "DYAdvisor", "DYDecide", "DYRender"].map { .product(name: $0, package: $0) },
+            path: "Sources/dy-perf",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(

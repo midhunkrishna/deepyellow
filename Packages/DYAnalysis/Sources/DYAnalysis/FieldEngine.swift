@@ -22,29 +22,65 @@ public enum FieldEngine {
 
     /// Plots the visible non-empty files beneath `under`. Keeps every file when there are at most `maxPoints`;
     /// otherwise keeps the largest files and a deterministic sample of the rest.
-    public static func compute(lens: TreeLens, under: NodeID, clock: FieldClock, maxPoints: Int) -> FieldData {
+    ///
+    /// `isCancelled` is checked about every 65,536 nodes. When it returns true an empty result is returned, which a caller
+    /// that cancels must discard.
+    public static func compute(lens: TreeLens, under: NodeID, clock: FieldClock, maxPoints: Int,
+                               isCancelled: () -> Bool = { false }) -> FieldData {
         let inside = Subtree.membership(of: under, in: lens.tree)
         var candidates: [Int] = []
-        for index in Int(max(under, 0))..<lens.tree.count where inside[index] && lens.size[index] > 0 && Subtree.isVisibleFile(index, lens: lens) {
+        for index in Int(max(under, 0))..<lens.tree.count {
+            if index & 0xFFFF == 0, isCancelled() { return build([], lens: lens, clock: clock) }
+            guard inside[index], lens.size[index] > 0, Subtree.isVisibleFile(index, lens: lens) else { continue }
             candidates.append(index)
         }
+        if isCancelled() { return build([], lens: lens, clock: clock) }
         let kept = select(candidates, sizes: lens.size, limit: max(maxPoints, 0))
         return build(kept, lens: lens, clock: clock)
     }
 
-    /// Chooses which candidates to plot.
+    /// Chooses which candidates to plot: the largest `limit / 2` files in size order (lowest id first on a tie), then a
+    /// repeatable sample of the rest in the same order, trimmed to the room left.
     private static func select(_ candidates: [Int], sizes: [UInt64], limit: Int) -> [Int] {
         guard candidates.count > limit else { return candidates }
         let largeLimit = limit / 2
-        let byNode = candidates.sorted { sizes[$0] != sizes[$1] ? sizes[$0] > sizes[$1] : $0 < $1 }
-        let large = Array(byNode.prefix(largeLimit))
-        let rest = Array(byNode.dropFirst(largeLimit))
+        let large = largest(largeLimit, of: candidates, sizes: sizes)
         let room = limit - large.count
-        guard room > 0, !rest.isEmpty else { return large }
-        let cutoff = UInt64(Double(room) / Double(rest.count) * Double(UInt32.max))
-        var sample = rest.filter { UInt64(hash($0)) <= cutoff }
+        let restCount = candidates.count - large.count
+        guard room > 0, restCount > 0 else { return large }
+        let cutoff = UInt64(Double(room) / Double(restCount) * Double(UInt32.max))
+        let boundary = large.last
+        var sample = candidates.filter { node in
+            if let boundary, ranksBefore(node, boundary, sizes: sizes) { return false }
+            return UInt64(hash(node)) <= cutoff
+        }
+        sample.sort { sizes[$0] != sizes[$1] ? sizes[$0] > sizes[$1] : $0 < $1 }
         if sample.count > room { sample = Array(sample.prefix(room)) }
         return large + sample
+    }
+
+    /// Whether `node` is in the top group ending at `boundary`, the last of it: larger, or equal in size with a lower id or the same.
+    @inline(__always) private static func ranksBefore(_ node: Int, _ boundary: Int, sizes: [UInt64]) -> Bool {
+        sizes[node] != sizes[boundary] ? sizes[node] > sizes[boundary] : node <= boundary
+    }
+
+    /// The `count` largest candidates, largest first and lowest id first on a tie.
+    ///
+    /// A histogram of size buckets (increasing with size) finds the bucket where the running total from the top reaches
+    /// `count`. Every candidate at or above that bucket is kept, which is a little more than `count`, and only those are
+    /// sorted. No candidate below the bucket can be among the largest, so the answer is the same as sorting everything.
+    private static func largest(_ count: Int, of candidates: [Int], sizes: [UInt64]) -> [Int] {
+        guard count > 0 else { return [] }
+        var buckets = [Int](repeating: 0, count: SizeHistogram.bucketCount)
+        for node in candidates { buckets[SizeHistogram.key(sizes[node])] += 1 }
+        var seen = 0, thresholdKey = 0
+        for key in stride(from: SizeHistogram.bucketCount - 1, through: 0, by: -1) {
+            seen += buckets[key]
+            if seen >= count { thresholdKey = key; break }
+        }
+        var pool = candidates.filter { SizeHistogram.key(sizes[$0]) >= thresholdKey }
+        pool.sort { sizes[$0] != sizes[$1] ? sizes[$0] > sizes[$1] : $0 < $1 }
+        return Array(pool.prefix(count))
     }
 
     /// A fixed 32-bit mix of a node id, so sampling is repeatable.

@@ -44,15 +44,25 @@ public final class TreeBuilder {
     private var nameOffset: [UInt32] = []
     private var nameLength: [UInt16] = []
     private var nameBytes: [UInt8] = []
+    private var nameEpochs = NameEpochs()
     private let rootPath: String
 
+    /// Name bytes reserved per expected node when the builder is told how many nodes to expect.
+    static let expectedNameBytesPerNode = 16
+
     /// Creates a builder whose root node is named `rootPath`.
+    ///
+    /// `capacity` is the expected number of nodes. Every column, and the name heap at a typical name length, is
+    /// reserved once, so a build that stays within it never reallocates. A larger tree still grows normally.
     public init(rootPath: String, rootRecord: NodeRecord = NodeRecord(flags: .directory), reserving capacity: Int = 1 << 16) {
         self.rootPath = rootPath
         reserve(capacity)
         var path = rootPath
         path.withUTF8 { _ = appendNode(parent: noNode, name: $0, record: rootRecord) }
     }
+
+    /// Address of the builder's name heap, so tests can tell whether appending reallocated or copied it.
+    var nameHeapBaseAddress: UnsafeRawPointer? { nameBytes.withUnsafeBytes { $0.baseAddress } }
 
     /// Number of nodes added so far, including the root.
     public var count: Int { parent.count }
@@ -135,6 +145,8 @@ public final class TreeBuilder {
         inode.reserveCapacity(capacity)
         nameOffset.reserveCapacity(capacity)
         nameLength.reserveCapacity(capacity)
+        nameBytes.reserveCapacity(capacity.multipliedReportingOverflow(by: Self.expectedNameBytesPerNode).overflow
+            ? capacity : capacity * Self.expectedNameBytesPerNode)
     }
 
     private func appendNode(parent parentID: NodeID, name: UnsafeBufferPointer<UInt8>, record: NodeRecord) -> NodeID {
@@ -152,7 +164,7 @@ public final class TreeBuilder {
         kind.append(record.kind.rawValue)
         inode.append(record.inode)
         let storedLength = min(name.count, Int(UInt16.max))
-        nameOffset.append(UInt32(nameBytes.count))
+        nameOffset.append(nameEpochs.record(position: nameBytes.count, node: Int(id)))
         nameLength.append(UInt16(storedLength))
         nameBytes.append(contentsOf: UnsafeBufferPointer(rebasing: name[0..<storedLength]))
         return id
@@ -177,12 +189,20 @@ public final class TreeBuilder {
     }
 
     /// Lays nodes out breadth-first with sorted children, copying each column into its final order.
+    ///
+    /// A full build (`expanded == nil`) consumes the builder: each source column is released as soon as it has been
+    /// gathered, so only one column is ever held twice. A snapshot leaves the builder untouched.
     private func build(expanding expanded: Set<Int32>?, meta: ScanMeta) -> FileTree {
+        let consuming = expanded == nil
         var order: [Int32] = [0]
         var newParent: [Int32] = [noNode]
         var newFirst: [Int32] = []
         var newCount: [Int32] = []
-        order.reserveCapacity(expanded == nil ? parent.count : 1 << 12)
+        let expectedNodes = consuming ? parent.count : 1 << 12
+        order.reserveCapacity(expectedNodes)
+        newParent.reserveCapacity(expectedNodes)
+        newFirst.reserveCapacity(expectedNodes)
+        newCount.reserveCapacity(expectedNodes)
         var scratch: [Int32] = []
         var cursor = 0
         while cursor < order.count {
@@ -207,7 +227,16 @@ public final class TreeBuilder {
             }
             cursor += 1
         }
-        return FileTree(columns: copyColumns(order: order, parent: newParent, first: newFirst, count: newCount), meta: meta)
+        if consuming { releaseLinks() }
+        return FileTree(columns: copyColumns(order: order, parent: newParent, first: newFirst, count: newCount,
+                                             consuming: consuming), meta: meta)
+    }
+
+    /// Drops the columns that only matter while the tree is being built.
+    private func releaseLinks() {
+        parent = []
+        firstChild = []
+        nextSibling = []
     }
 
     /// Sorts by allocated size descending, breaking ties by id so ordering is deterministic.
@@ -220,24 +249,89 @@ public final class TreeBuilder {
         }
     }
 
-    private func copyColumns(order: [Int32], parent newParent: [Int32], first: [Int32], count: [Int32]) -> FileTreeColumns {
+    /// Gathers `source` into `order`, then empties `source` when `release` is set, before the next column is touched.
+    private static func gather<T>(_ source: inout [T], order: [Int32], release: Bool) -> [T] {
+        let gathered = [T](unsafeUninitializedCapacity: order.count) { buffer, initialised in
+            source.withUnsafeBufferPointer { values in
+                for index in 0..<order.count { (buffer.baseAddress! + index).initialize(to: values[Int(order[index])]) }
+            }
+            initialised = order.count
+        }
+        if release { source = [] }
+        return gathered
+    }
+
+    /// Builds the output columns one at a time in the order given, sharing nothing with the builder's own storage.
+    private func copyColumns(order: [Int32], parent newParent: [Int32], first: [Int32], count: [Int32],
+                             consuming: Bool) -> FileTreeColumns {
         var columns = FileTreeColumns()
         columns.parent = newParent
         columns.firstChild = first
         columns.childCount = count
-        columns.allocated = order.map { allocated[Int($0)] }
-        columns.logical = order.map { logical[Int($0)] }
-        columns.privateBytes = order.map { privateBytes[Int($0)] }
-        columns.fileCount = order.map { fileCount[Int($0)] }
-        columns.modified = order.map { modified[Int($0)] }
-        columns.accessed = order.map { accessed[Int($0)] }
-        columns.flags = order.map { flags[Int($0)] }
-        columns.kind = order.map { kind[Int($0)] }
-        columns.inode = order.map { inode[Int($0)] }
-        columns.nameOffset = order.map { nameOffset[Int($0)] }
-        columns.nameLength = order.map { nameLength[Int($0)] }
-        columns.nameBytes = nameBytes
+        columns.allocated = Self.gather(&allocated, order: order, release: consuming)
+        columns.logical = Self.gather(&logical, order: order, release: consuming)
+        columns.privateBytes = Self.gather(&privateBytes, order: order, release: consuming)
+        columns.inode = Self.gather(&inode, order: order, release: consuming)
+        columns.fileCount = Self.gather(&fileCount, order: order, release: consuming)
+        columns.modified = Self.gather(&modified, order: order, release: consuming)
+        columns.accessed = Self.gather(&accessed, order: order, release: consuming)
+        columns.flags = Self.gather(&flags, order: order, release: consuming)
+        columns.kind = Self.gather(&kind, order: order, release: consuming)
+        columns.nameLength = Self.gather(&nameLength, order: order, release: consuming)
+        if consuming {
+            columns.nameOffset = order.map { UInt64(nameEpochs.fullOffset(low: nameOffset[Int($0)], node: Int($0))) }
+            nameOffset = []
+            columns.nameBytes = nameBytes
+            nameBytes = []
+        } else {
+            (columns.nameOffset, columns.nameBytes) = compactNames(order: order)
+        }
         return columns
+    }
+
+    /// Copies only the names of `order`'s nodes into a heap of their own, returning each node's new offset.
+    private func compactNames(order: [Int32]) -> (offsets: [UInt64], bytes: [UInt8]) {
+        var total = 0
+        for old in order { total += Int(nameLength[Int(old)]) }
+        var offsets: [UInt64] = []
+        offsets.reserveCapacity(order.count)
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(total)
+        nameBytes.withUnsafeBufferPointer { heap in
+            for old in order {
+                let index = Int(old)
+                let start = nameEpochs.fullOffset(low: nameOffset[index], node: index)
+                offsets.append(UInt64(bytes.count))
+                bytes.append(contentsOf: UnsafeBufferPointer(rebasing: heap[start..<(start + Int(nameLength[index]))]))
+            }
+        }
+        return (offsets, bytes)
+    }
+}
+
+/// Keeps name offsets in 32 bits per node while the heap is below 4 GiB, and still addresses a heap beyond that.
+///
+/// Offsets only grow as nodes are added, so the builder stores the low 32 bits of each and notes the node at which
+/// every further 4 GiB boundary was first crossed. A tree under 4 GiB of names has an empty table and pays nothing.
+struct NameEpochs {
+    /// The node at which each successive 4 GiB boundary was first crossed, in increasing order.
+    private(set) var crossings: [Int] = []
+
+    /// Notes that `node`'s name starts at heap `position` and returns the low 32 bits to store for it.
+    mutating func record(position: Int, node: Int) -> UInt32 {
+        while (position >> 32) > crossings.count { crossings.append(node) }
+        return UInt32(truncatingIfNeeded: position)
+    }
+
+    /// The full heap offset of `node`, given the low 32 bits stored for it.
+    func fullOffset(low: UInt32, node: Int) -> Int {
+        guard !crossings.isEmpty else { return Int(low) }
+        var lower = 0, upper = crossings.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if crossings[middle] <= node { lower = middle + 1 } else { upper = middle }
+        }
+        return (lower << 32) | Int(low)
     }
 }
 

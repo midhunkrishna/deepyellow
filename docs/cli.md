@@ -22,6 +22,7 @@ deepyellow things <path> [--min 100mb] [--top N] [--json]
 deepyellow reclaim <path> [--json]
 deepyellow spectrum <path> [--json]
 deepyellow dupes <path> [--min 1mb] [--json]
+deepyellow shape <path> [--json]
 deepyellow sql <path|--demo> "<query>" [--json | --csv] [--top N]
 deepyellow --version | --help
 ```
@@ -115,6 +116,15 @@ Duplicates under ~/Downloads  ·  6.29 MB wasted in 1 sets  ·  13.0 MB read
       design-handoff/Ubuntu-copy.iso
 ```
 
+### `shape`
+
+This prints counts and distributions that describe the shape of a folder tree: files, folders, depth, how many entries folders hold, file sizes by power of ten, hard link and clone copies and unreadable folders. It then prints the scan time, files per second, peak memory and the number of cores. It prints **no file or folder names, and no path except the one you typed**, so you can send the output to the developer when the app is slow on your disk. It is read-only.
+
+```
+deepyellow shape ~/Projects
+deepyellow shape ~/Projects --json
+```
+
 ### `sql`
 
 This runs one [SQL](sql.md) statement against a scan of the path, or against the sample disk with `--demo`, so the examples don't need a real path. It is read-only like everything else here, and statements that write are refused.
@@ -153,6 +163,8 @@ reclaim   {"path", "total", "groups": [{"id", "title", "tier", "bytes", "reclaim
           "files", "items", "top": [{"path", "bytes"}]}]}
 spectrum  {"path", "totalFiles", "totalBytes", "filesHolding80PercentOfBytes",
           "bins": [{"lower", "upper", "files", "bytes"}]}
+shape     {"path", "shape": {counts, histograms and percentiles; no names}, "run": {"scanSeconds",
+          "filesPerSecond", "peakResidentBytes", "cores"}}
 dupes     {"path", "bytesHashed", "wastedBytes", "sets": [{"size", "copies", "wastedBytes",
           "paths": [...]}]}
 ```

@@ -18,13 +18,18 @@ public struct ThingsLens: View {
     }
 
     public var body: some View {
+        LensGate(workspace: workspace, kind: .things) { page }
+    }
+
+    /// The header and the ranked list.
+    private var page: some View {
         VStack(spacing: 0) {
             header
             Divider().overlay(Theme.hairline)
             if let result = workspace.things {
                 list(result)
             } else {
-                LensPlaceholder(message: "Working out the biggest things…")
+                DelayedPlaceholder(message: "Working out the biggest things…")
             }
         }
         .background(Theme.background)

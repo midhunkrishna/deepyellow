@@ -50,11 +50,15 @@ public enum ThingsEngine {
     /// A node is one thing when it is at least `threshold` and has no child that is. Otherwise its big children are
     /// listed and the remainder becomes a `rest` row, or is carried up to the parent when still under the threshold.
     /// The remainder at `under` is always listed, so items sum exactly to the value at `under`.
-    public static func cut(lens: TreeLens, under: NodeID, threshold: UInt64, metric: Metric) -> ThingsResult {
+    ///
+    /// `isCancelled` is checked about every 65,536 visited nodes. When it returns true the walk stops and the partial result
+    /// is returned, so a caller that cancels must discard it.
+    public static func cut(lens: TreeLens, under: NodeID, threshold: UInt64, metric: Metric,
+                           isCancelled: () -> Bool = { false }) -> ThingsResult {
         let total = lens.value(under, metric)
         guard total > 0 else { return ThingsResult(items: [], total: 0) }
         var cutter = Cutter(lens: lens, under: under, threshold: max(threshold, 1), metric: metric)
-        _ = cutter.visit(under)
+        _ = cutter.visit(under, isCancelled)
         cutter.items.sort { $0.value != $1.value ? $0.value > $1.value : $0.id < $1.id }
         return ThingsResult(items: cutter.items, total: total)
     }
@@ -85,14 +89,18 @@ public enum ThingsEngine {
     }
 
     /// Finds a threshold that yields about `items` things, by bisection on the threshold.
-    public static func thresholdForApproximately(items: Int, lens: TreeLens, under: NodeID, metric: Metric) -> UInt64 {
+    ///
+    /// Stops early and returns the best threshold so far when `isCancelled` becomes true.
+    public static func thresholdForApproximately(items: Int, lens: TreeLens, under: NodeID, metric: Metric,
+                                                 isCancelled: () -> Bool = { false }) -> UInt64 {
         let total = lens.value(under, metric)
         guard total > 1, items > 0 else { return 1 }
         var low: UInt64 = 1, high = total
         var best = high, bestGap = Int.max
         while low <= high {
             let middle = low + (high - low) / 2
-            let count = cut(lens: lens, under: under, threshold: middle, metric: metric).items.count
+            let count = cut(lens: lens, under: under, threshold: middle, metric: metric, isCancelled: isCancelled).items.count
+            if isCancelled() { break }
             let gap = abs(count - items)
             if gap < bestGap || (gap == bestGap && middle > best) { best = middle; bestGap = gap }
             if count == items { break }
@@ -114,12 +122,20 @@ public enum ThingsEngine {
         let threshold: UInt64
         let metric: Metric
         var items: [Thing] = []
+        /// Nodes visited so far, to pace the cancellation checks.
+        var visited = 0
+        var stopped = false
 
         /// The metric value of a node.
         @inline(__always) func value(_ node: NodeID) -> UInt64 { lens.value(node, metric) }
 
-        /// Lists the things inside `node` and returns what must be carried to its parent.
-        mutating func visit(_ node: NodeID) -> Carry {
+        /// Lists the things inside `node` and returns what must be carried to its parent. Returns at once once cancelled.
+        mutating func visit(_ node: NodeID, _ isCancelled: () -> Bool) -> Carry {
+            visited += 1
+            if stopped || (visited & 0xFFFF == 0 && isCancelled()) {
+                stopped = true
+                return Carry()
+            }
             let tree = lens.tree
             let nodeValue = value(node)
             var big: [NodeID] = []
@@ -137,7 +153,7 @@ public enum ThingsEngine {
             var bytes = UInt64(lens.size[Int(node)]), files = UInt64(lens.files[Int(node)])
             var carriedItems = smallItems
             for child in big {
-                let carry = visit(child)
+                let carry = visit(child, isCancelled)
                 bytes -= lens.size[Int(child)] - carry.bytes
                 files -= UInt64(lens.files[Int(child)]) - carry.files
                 carriedItems += carry.items

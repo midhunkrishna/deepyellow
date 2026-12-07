@@ -1,5 +1,6 @@
 import AppKit
 import DYAdvisor
+import DYAnalysis
 import DYCore
 import DYScan
 import DYWorkspace
@@ -57,6 +58,15 @@ public enum CLI {
             return withTree(path, context) { tree in
                 let summary = CLIAnalysis.spectrum(tree: tree)
                 context.out(json ? CLIRender.spectrumJSON(summary) : CLIRender.spectrum(summary, style: style))
+            }
+        case .shape(let path, let json):
+            let started = DispatchTime.now().uptimeNanoseconds
+            return withTree(path, context) { tree in
+                let seconds = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9
+                let report = TreeShape.measure(tree)
+                let info = ShapeRunInfo(files: report.files, scanSeconds: seconds, peakResidentBytes: CLIShape.peakResidentBytes(),
+                                        cores: ProcessInfo.processInfo.activeProcessorCount)
+                context.out(json ? CLIShape.json(report, info: info, path: path) : CLIShape.text(report, info: info, path: path))
             }
         case .sqlSchema:
             context.out(CLISQL.schemaText())

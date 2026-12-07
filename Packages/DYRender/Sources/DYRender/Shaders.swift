@@ -13,7 +13,7 @@ enum Shaders {
     };
     """
 
-    /// Shared helpers: hashing, signed distances, the lacquer cushion, dust motes and decision marks.
+    /// Shared helpers: hashing, signed distances, dust motes and decision marks.
     static let helpers = """
     uint pcg(uint v) {
         uint s = v * 747796405u + 2891336453u;
@@ -39,21 +39,6 @@ enum Shaders {
         return q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y);
     }
     float coverage(float sd) { return clamp(0.5 - sd, 0.0, 1.0); }
-
-    // Brightness-only lacquer: a broad soft gradient, a narrow lit edge and a faint glint. Hue is never touched.
-    float cushion(float2 local, float2 half2, float di, float2 grad, float scale, float minSide, thread float& spec) {
-        float ew = clamp(minSide * 0.05, 1.1 * scale, 3.0 * scale);
-        float edge = exp(-di / ew);
-        float2 L2 = normalize(float2(-0.55, -0.83));
-        float edgeLight = dot(grad, L2) * edge;
-        float2 uv = local / max(half2 * 2.0, float2(1.0));
-        float broad = 1.0 - 0.15 * uv.y - 0.05 * uv.x;
-        float2 g = uv - float2(-0.28, -0.34);
-        float sheen = 0.05 * exp(-dot(g, g) * 6.0);
-        float s = max(dot(grad, L2), 0.0);
-        spec = s * s * exp(-di / (1.0 * scale));
-        return (broad + sheen) * (1.0 + 0.42 * edgeLight);
-    }
 
     // Dust: a dark bed with scattered motes, each a tiny round speck in the tile's own hue.
     float3 dustColor(float3 base, float2 pos, uint seed, float density, float di, constant Uniforms& u) {
@@ -145,19 +130,15 @@ enum Shaders {
         float minSide = min(half2.x, half2.y) * 2.0;
         float di = max(-d, 0.0);
         float2 grad = float2(0.0);
-        float spec = 0.0, shade = 1.0;
-        if (type < 1.5) {
-            if (di < 48.0 * u.scale) grad = boxGradient(in.local, half2, radius);
-            shade = cushion(in.local, half2, di, grad, u.scale, minSide, spec);
-        }
+        if (type > 0.5 && type < 1.5 && di < 2.0 * u.scale) grad = boxGradient(in.local, half2, radius);
         uint seed = uint(t.extra.x);
         float3 col;
 
         if (type < 0.5) {
-            col = base * shade + spec * 0.20 * mix(base, float3(1.0), 0.30);
+            col = base;
         } else if (type < 1.5) {
             float expand = t.params.z;
-            float3 tileCol = base * shade + spec * 0.20 * mix(base, float3(1.0), 0.30);
+            float3 tileCol = base;
             float depthLift = 1.0 + 0.07 * min(t.extra.y, 5.0);
             float3 plate = mix(u.surface.rgb * 0.82, base, 0.07) * depthLift;
             float lip = mix(0.78, 1.0, smoothstep(0.0, 14.0 * u.scale, di));
@@ -218,7 +199,7 @@ enum Shaders {
     }
     """
 
-    /// Sunburst arcs: annular sectors shaded like the map's tiles.
+    /// Sunburst arcs: flat annular sectors.
     static let rings = """
     \(prelude)
 
@@ -260,16 +241,10 @@ enum Shaders {
 
         float3 base = a.color.rgb;
         float di = max(-d, 0.0);
-        float2 radial = float2(cos(theta), sin(theta));
-        float2 tangent = float2(-radial.y, radial.x);
-        float2 grad = q.x > q.y ? radial * (r > rm ? 1.0 : -1.0) : tangent * (dth > 0.0 ? 1.0 : -1.0);
-        float minSide = 2.0 * min(half2.x, half2.y);
         float2 centre = a.geom.xy + float2(cos(mid), sin(mid)) * rm;
-        float spec = 0.0;
         float3 col;
         if (type < 1.5) {
-            float shade = cushion(in.pos - centre, float2(max(hw, min(halfA * rm, 3.0 * hw))), di, grad, u.scale, minSide, spec);
-            col = base * shade * (1.0 - 0.025 * a.extra.y) + spec * 0.20 * mix(base, float3(1.0), 0.30);
+            col = base * (1.0 - 0.025 * a.extra.y);
         } else {
             col = dustColor(base, in.pos, uint(a.extra.x), a.extra.w, di, u);
         }

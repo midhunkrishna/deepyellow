@@ -14,6 +14,15 @@ public struct SceneInput {
     public var hover: NodeID = noNode
     public var tween: TweenState?
     public var recordWorldRects = false
+
+    /// Creates the input for one frame. Selection, hover, tween and world-rect recording start unset.
+    public init(layout: MapLayout, coloring: TileColoring, camera: Camera, viewPx: SIMD2<Double>, scale: Double) {
+        self.layout = layout
+        self.coloring = coloring
+        self.camera = camera
+        self.viewPx = viewPx
+        self.scale = scale
+    }
 }
 
 /// Walks the lazy layout for the current camera and emits only what is visible and large enough to matter.

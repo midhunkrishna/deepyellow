@@ -45,23 +45,32 @@ enum DecisionResolver {
     /// ignoring a protective verdict could let a file be removed that the user wanted kept.
     static func resolve(entries: [String: DecisionEntry], tree: FileTree) -> ResolvedDecisions {
         let count = tree.count
-        var explicit = [UInt8](repeating: 0, count: count)
+        var effective = [UInt8](repeating: 0, count: count)
         var stale: [String] = []
-        for (path, entry) in entries {
-            guard let node = tree.find(path: path) else { continue }
+        var hasMarks = false
+        for (path, node) in EntryLocator.locate(paths: Array(entries.keys), in: tree) {
+            guard let entry = entries[path] else { continue }
             if Fingerprint(tree: tree, node: node) != entry.fingerprint {
                 stale.append(path)
                 if entry.decision == .remove { continue }
             }
-            explicit[Int(node)] = entry.decision.rawValue
+            effective[Int(node)] = entry.decision.rawValue
+            if entry.decision != .none { hasMarks = true }
         }
-        let effective = inherit(explicit, tree: tree)
+        var resolved = ResolvedDecisions(stalePaths: stale.sorted())
+        guard hasMarks else {
+            resolved.effective = effective
+            resolved.partial = [Bool](repeating: false, count: count)
+            resolved.undecided = countFiles(tree: tree)
+            return resolved
+        }
+        let (childTotal, undecided) = inheritAndSumChildren(&effective, tree: tree)
         let partial = markPartial(effective, tree: tree)
-        var resolved = ResolvedDecisions(effective: effective, partial: partial, stalePaths: stale.sorted())
-        resolved.removeBytes = bytes(under: .remove, effective: effective, tree: tree)
-        resolved.keepBytes = bytes(under: .keep, effective: effective, tree: tree)
-        resolved.removeRoots = countRoots(effective: effective, partial: partial, tree: tree)
-        resolved.undecided = countUndecided(effective: effective, tree: tree)
+        resolved.effective = effective
+        resolved.partial = partial
+        resolved.undecided = undecided
+        (resolved.removeBytes, resolved.keepBytes, resolved.removeRoots) =
+            totalsAndRoots(effective: effective, partial: partial, childTotal: childTotal, tree: tree)
         return resolved
     }
 
@@ -74,51 +83,101 @@ enum DecisionResolver {
         return effective
     }
 
+    /// Number of non-directory nodes. Used when nothing is marked, so every file is undecided.
+    static func countFiles(tree: FileTree) -> Int {
+        var files = 0
+        let flags = tree.columns.flags
+        let directory = NodeFlags.directory.rawValue
+        flags.withUnsafeBufferPointer { buffer in
+            for flag in buffer where flag & directory == 0 { files += 1 }
+        }
+        return files
+    }
+
+    /// One ascending pass. Pushes each explicit verdict (already in `effective`) down to descendants that have none, the
+    /// deepest winning, counts undecided files, and sums the sizes of children under every keep or remove parent.
+    ///
+    /// Children sums are kept only for parents with a keep or remove verdict, so the returned array's other pages stay untouched.
+    static func inheritAndSumChildren(_ effective: inout [UInt8], tree: FileTree) -> (childTotal: [UInt64], undecided: Int) {
+        let count = tree.count
+        var childTotal = [UInt64](repeating: 0, count: count)
+        var undecided = 0
+        let directory = NodeFlags.directory.rawValue
+        let remove = Decision.remove.rawValue
+        let keep = Decision.keep.rawValue
+        tree.columns.parent.withUnsafeBufferPointer { parent in
+            tree.columns.allocated.withUnsafeBufferPointer { allocated in
+                tree.columns.flags.withUnsafeBufferPointer { flags in
+                    effective.withUnsafeMutableBufferPointer { eff in
+                        childTotal.withUnsafeMutableBufferPointer { sums in
+                            if count > 0, eff[0] == 0, flags[0] & directory == 0 { undecided += 1 }
+                            for index in stride(from: 1, to: count, by: 1) {
+                                let up = Int(parent[index])
+                                let above = eff[up]
+                                if eff[index] == 0 { eff[index] = above }
+                                if above == remove || above == keep { sums[up] &+= allocated[index] }
+                                if eff[index] == 0, flags[index] & directory == 0 { undecided += 1 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return (childTotal, undecided)
+    }
+
     /// Flags remove-effective directories that contain anything not removed.
     static func markPartial(_ effective: [UInt8], tree: FileTree) -> [Bool] {
         var partial = [Bool](repeating: false, count: tree.count)
         let remove = Decision.remove.rawValue
-        for index in stride(from: tree.count - 1, to: 0, by: -1) {
-            let parent = Int(tree.columns.parent[index])
-            guard effective[parent] == remove else { continue }
-            if effective[index] != remove || partial[index] { partial[parent] = true }
+        tree.columns.parent.withUnsafeBufferPointer { parent in
+            effective.withUnsafeBufferPointer { eff in
+                partial.withUnsafeMutableBufferPointer { part in
+                    for index in stride(from: tree.count - 1, to: 0, by: -1) {
+                        let up = Int(parent[index])
+                        guard eff[up] == remove else { continue }
+                        if eff[index] != remove || part[index] { part[up] = true }
+                    }
+                }
+            }
         }
         return partial
     }
 
-    /// Bytes whose effective decision is `decision`. A directory's own bytes are what's left after its children.
-    static func bytes(under decision: Decision, effective: [UInt8], tree: FileTree) -> UInt64 {
-        var childTotal = [UInt64](repeating: 0, count: tree.count)
-        for index in 1..<max(1, tree.count) {
-            childTotal[Int(tree.columns.parent[index])] &+= tree.allocated(NodeID(index))
-        }
-        var accumulated = [UInt64](repeating: 0, count: tree.count)
-        for index in stride(from: tree.count - 1, through: 0, by: -1) {
-            if effective[index] == decision.rawValue {
-                let total = tree.allocated(NodeID(index))
-                accumulated[index] &+= total > childTotal[index] ? total - childTotal[index] : 0
-            }
-            if index > 0 { accumulated[Int(tree.columns.parent[index])] &+= accumulated[index] }
-        }
-        return tree.count == 0 ? 0 : accumulated[0]
-    }
-
-    /// Counts the separate things a plan would move: remove-effective, unsplit nodes not covered by a bigger one.
-    static func countRoots(effective: [UInt8], partial: [Bool], tree: FileTree) -> Int {
+    /// Bytes under remove and under keep, and the number of separate things a plan would move, in one ascending pass.
+    ///
+    /// A node's own bytes are what is left after its children (never below zero). Roots are remove-effective, unsplit
+    /// nodes whose parent is not itself a whole remove.
+    static func totalsAndRoots(effective: [UInt8], partial: [Bool], childTotal: [UInt64],
+                               tree: FileTree) -> (removeBytes: UInt64, keepBytes: UInt64, roots: Int) {
         let remove = Decision.remove.rawValue
+        let keep = Decision.keep.rawValue
+        var removeBytes: UInt64 = 0
+        var keepBytes: UInt64 = 0
         var roots = 0
-        for index in 0..<tree.count where effective[index] == remove && !partial[index] {
-            if index == 0 { roots += 1; continue }
-            let parent = Int(tree.columns.parent[index])
-            if effective[parent] != remove || partial[parent] { roots += 1 }
+        tree.columns.parent.withUnsafeBufferPointer { parent in
+            tree.columns.allocated.withUnsafeBufferPointer { allocated in
+                effective.withUnsafeBufferPointer { eff in
+                    partial.withUnsafeBufferPointer { part in
+                        childTotal.withUnsafeBufferPointer { sums in
+                            for index in 0..<tree.count {
+                                let verdict = eff[index]
+                                guard verdict != 0 else { continue }
+                                if verdict == remove || verdict == keep {
+                                    let total = allocated[index]
+                                    let own = total > sums[index] ? total - sums[index] : 0
+                                    if verdict == remove { removeBytes &+= own } else { keepBytes &+= own }
+                                }
+                                guard verdict == remove, !part[index] else { continue }
+                                if index == 0 { roots += 1; continue }
+                                let up = Int(parent[index])
+                                if eff[up] != remove || part[up] { roots += 1 }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        return roots
-    }
-
-    /// Counts files that have no decision.
-    static func countUndecided(effective: [UInt8], tree: FileTree) -> Int {
-        var count = 0
-        for index in 0..<tree.count where effective[index] == 0 && !tree.isDirectory(NodeID(index)) { count += 1 }
-        return count
+        return (removeBytes, keepBytes, roots)
     }
 }

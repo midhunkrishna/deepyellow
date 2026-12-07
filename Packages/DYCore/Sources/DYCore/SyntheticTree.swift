@@ -3,8 +3,9 @@ import Foundation
 /// Generates realistic, deterministic disk trees for tests, demos and screenshots, so nothing depends on or exposes real files.
 public enum SyntheticTree {
     /// Builds a tree of roughly `50_000 * scale` nodes shaped like a developer's Mac: a few giants, many swarms, a long tail.
-    public static func make(seed: UInt64 = 42, scale: Double = 1, rootPath: String = "/") -> FileTree {
-        var generator = Generator(seed: seed, scale: scale, rootPath: rootPath)
+    /// With `natural` set, sizes follow log-normal spreads and dates cluster in bursts, so the tree looks like a lived-in disk; the named showcase files and the total size stay as they are. Left false, the tree is the original even-spread one.
+    public static func make(seed: UInt64 = 42, scale: Double = 1, rootPath: String = "/", natural: Bool = false) -> FileTree {
+        var generator = Generator(seed: seed, scale: scale, rootPath: rootPath, natural: natural)
         generator.populate()
         return generator.builder.freeze(meta: ScanMeta(rootPath: rootPath, scannedAt: Date(timeIntervalSince1970: TimeInterval(referenceNow))))
     }
@@ -15,13 +16,18 @@ public enum SyntheticTree {
     private struct Generator {
         let builder: TreeBuilder
         var random: SplitMix
+        /// A separate stream for the natural spread, so the original stream is never disturbed.
+        var style: SplitMix
         let scale: Double
+        let natural: Bool
         let megabyte: UInt64 = 1_000_000
 
-        init(seed: UInt64, scale: Double, rootPath: String) {
+        init(seed: UInt64, scale: Double, rootPath: String, natural: Bool) {
             builder = TreeBuilder(rootPath: rootPath)
             random = SplitMix(state: seed)
+            style = SplitMix(state: seed ^ 0x5DEECE66D1CE4E5B)
             self.scale = scale
+            self.natural = natural
         }
 
         mutating func populate() {
@@ -145,9 +151,31 @@ public enum SyntheticTree {
 
         /// Adds files whose sizes follow a heavy-tailed distribution between `low` and `high`.
         mutating func scatter(_ parent: NodeID, count: Int, prefix: String, ext: String, low: UInt64, high: UInt64, ageDays: Int, flags: NodeFlags = []) {
+            if natural {
+                scatterNaturally(parent, count: count, prefix: prefix, ext: ext, low: low, high: high, ageDays: ageDays, flags: flags)
+                return
+            }
             let suffix = ext.isEmpty ? "" : ".\(ext)"
             for index in 0..<count {
                 file(parent, "\(prefix)\(index)\(suffix)", random.size(low, high), ageDays: ageDays, flags: flags)
+            }
+        }
+
+        /// Adds a group whose count varies, whose sizes are log-normal and rescaled to the bytes the even-spread group would hold, and whose dates cluster in bursts.
+        mutating func scatterNaturally(_ parent: NodeID, count: Int, prefix: String, ext: String, low: UInt64, high: UInt64, ageDays: Int, flags: NodeFlags) {
+            var probe = random
+            var target: UInt64 = 0
+            for _ in 0..<count { target += probe.size(low, high) }
+            let actual = max(1, Int((Double(count) * style.unit(0.7, 1.3)).rounded()))
+            let sizes = style.naturalSizes(count: actual, totalBytes: target, profile: SizeProfile(ext: ext))
+            let days = DateBursts(ageDays: ageDays, count: actual, style: &style)
+            let suffix = ext.isEmpty ? "" : ".\(ext)"
+            for index in 0..<actual {
+                let modified = days.modified(index: index, style: &style)
+                let accessed = min(SyntheticTree.referenceNow, modified + Int32(style.unit(0, Double(max(ageDays, 1)) * 0.5 * 86_400)))
+                builder.add(parent: parent, name: "\(prefix)\(index)\(suffix)",
+                            record: NodeRecord(allocated: sizes[index], logical: sizes[index], modified: modified, accessed: accessed, flags: flags,
+                                               kind: FileKindClassifier.classify("\(prefix)\(index)\(suffix)"), inode: random.next()))
             }
         }
 
@@ -155,7 +183,8 @@ public enum SyntheticTree {
         mutating func swarm(_ parent: NodeID, packages: Int, filesPerPackage: Int, ageDays: Int) {
             for package in 0..<packages {
                 let folder = directory(parent, "pkg-\(package)")
-                scatter(folder, count: filesPerPackage, prefix: "index_", ext: "js", low: 200, high: 90_000, ageDays: ageDays)
+                let files = natural ? max(1, Int(style.logNormal(median: Double(filesPerPackage) * 0.6, sigma: 0.9))) : filesPerPackage
+                scatter(folder, count: files, prefix: "index_", ext: "js", low: 200, high: 90_000, ageDays: ageDays)
             }
         }
 
@@ -178,11 +207,92 @@ public enum SyntheticTree {
             low + (high - low) * Double(next() >> 11) / Double(UInt64(1) << 53)
         }
 
+        /// A standard normal draw, by the Box-Muller method.
+        mutating func normal() -> Double {
+            let first = max(unit(), 1e-12), second = unit()
+            return sqrt(-2 * log(first)) * cos(2 * .pi * second)
+        }
+
+        /// A log-normal draw: the log of the result is normal around `log(median)` with spread `sigma`.
+        mutating func logNormal(median: Double, sigma: Double) -> Double {
+            median * exp(sigma * normal())
+        }
+
+        /// `count` log-normal sizes of at least one byte, rescaled so they add up to `totalBytes`.
+        mutating func naturalSizes(count: Int, totalBytes: UInt64, profile: SizeProfile) -> [UInt64] {
+            let mean = Double(totalBytes) / Double(count)
+            let median = mean / exp(profile.sigma * profile.sigma / 2)
+            let raw = (0..<count).map { _ in logNormal(median: median, sigma: profile.sigma) }
+            let factor = Double(totalBytes) / max(raw.reduce(0, +), 1)
+            return raw.map { UInt64(max(1, ($0 * factor).rounded())) }
+        }
+
         /// A log-uniform size biased small, which produces a long tail.
         mutating func size(_ low: UInt64, _ high: UInt64) -> UInt64 {
             let lowLog = log(Double(max(low, 1))), highLog = log(Double(max(high, low + 1)))
             let skewed = pow(unit(), 2.2)
             return UInt64(exp(lowLog + (highLog - lowLog) * skewed))
+        }
+    }
+
+    /// How spread out a group's file sizes are, chosen from its extension.
+    private struct SizeProfile {
+        /// The standard deviation of the log of the size.
+        let sigma: Double
+
+        /// Photos and documents cluster tightly, audio a little less, video widely, and caches, code and databases are mostly tiny with rare large files.
+        init(ext: String) {
+            switch ext {
+            case "heic", "arw", "jpg", "png": sigma = 0.6
+            case "flac", "m4a", "pdf": sigma = 0.8
+            case "mov", "mp4", "mkv": sigma = 1.2
+            default: sigma = 1.5
+            }
+        }
+    }
+
+    /// Irregular file dates for one group: a few shoot days with many files, long gaps between them, and a handful of very old files.
+    private struct DateBursts {
+        private let days: [Int]
+        private let spills: [Bool]
+        private let cumulative: [Double]
+        private let oldest: Int
+
+        /// Places bursts across the group's age range, weights them unevenly, and fixes an age ceiling for stragglers.
+        init(ageDays: Int, count: Int, style: inout SplitMix) {
+            let span = Double(max(ageDays, 2))
+            let bursts = max(1, min(count, Int(style.unit(6, 40))))
+            var placed = Set<Int>()
+            var weights: [Double] = []
+            var chosen: [Int] = []
+            var spills: [Bool] = []
+            for _ in 0..<bursts {
+                let day = Int(span * pow(style.unit(0.002, 1.25), 1.4))
+                guard placed.insert(day).inserted else { continue }
+                chosen.append(day)
+                spills.append(style.unit() < 0.12)
+                weights.append(style.logNormal(median: 1, sigma: 1.3))
+            }
+            days = chosen
+            self.spills = spills
+            var running = 0.0
+            cumulative = weights.map { running += $0; return running }
+            oldest = Int(span * 2.6)
+        }
+
+        /// The modification time for the file at `index`, somewhere within its calendar day: usually a burst day, occasionally the day before it for the few bursts that ran two days, and rarely very old.
+        func modified(index: Int, style: inout SplitMix) -> Int32 {
+            let pick = style.unit()
+            var day: Int
+            if pick < 0.015 {
+                day = Int(Double(oldest) * style.unit(0.7, 1))
+            } else {
+                let point = style.unit() * (cumulative.last ?? 1)
+                let burst = cumulative.firstIndex { $0 >= point } ?? 0
+                day = days[burst] - (spills[burst] && style.unit() < 0.4 ? 1 : 0)
+            }
+            let dayStart = (Int(SyntheticTree.referenceNow) / 86_400 - day) * 86_400
+            return Int32(dayStart + Int(style.unit(0, 86_399)))
         }
     }
 }

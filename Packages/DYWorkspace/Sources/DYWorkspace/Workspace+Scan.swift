@@ -11,8 +11,9 @@ extension Workspace {
     /// Opens a source, cancelling whatever was running. A path opens its cached scan at once when there is one, then rescans.
     public func open(_ source: WorkspaceSource, useCache: Bool = true) {
         cancelEverything()
+        let reopening = self.source == source
         self.source = source
-        resetForNewSource()
+        resetForNewSource(keepingViewResults: reopening)
         taskEpoch += 1
         switch source {
         case .demo:
@@ -70,7 +71,9 @@ extension Workspace {
     }
 
     /// Clears everything derived from the previous source.
-    func resetForNewSource() {
+    ///
+    /// Opening the same source again (a rescan) keeps the Things, Spectrum and Field results on screen until new ones land.
+    func resetForNewSource(keepingViewResults: Bool = false) {
         tree = nil
         lens = nil
         baseLens = nil
@@ -89,7 +92,17 @@ extension Workspace {
         review = nil
         focus = 0
         focusPath = "/"
-        cachedIgnore = nil
+        stages.removeAll()
+        if keepingViewResults {
+            viewToken?.cancel()
+            inflightView = nil
+            isComputingView = false
+        } else {
+            resetViewResults()
+        }
+        lensThrottle?.cancelPending()
+        viewThrottle?.cancelPending()
+        lastSnapshotAdopted = nil
         resetSQL()
         resetAnalyses()
         refreshSelection()
@@ -102,10 +115,8 @@ extension Workspace {
         kindRefinement = nil
         duplicateReport = nil
         worklists = []
-        things = nil
-        spectrum = nil
-        field = nil
         analysis = [:]
+        reclaimRulesFailed = false
     }
 
     // MARK: - Scanning
@@ -129,7 +140,7 @@ extension Workspace {
             switch event {
             case .progress(let progress): scanProgress = progress
             case .snapshot(let snapshot):
-                guard !isShowingCachedScan else { continue }
+                guard !isShowingCachedScan, acceptsSnapshot() else { continue }
                 isLiveSnapshot = true
                 adopt(snapshot)
             case .finished(let finished):
@@ -140,6 +151,18 @@ extension Workspace {
         if scanPhase == .scanning { scanPhase = .finished }
     }
 
+    /// Whether a live snapshot should replace the tree now. Once the scan has passed `snapshotPolicy.minimumFiles` files, a new
+    /// snapshot is taken at most once per `snapshotPolicy.interval`, so a huge tree is not rebuilt into lenses every few hundred
+    /// milliseconds. The final tree is never skipped.
+    private func acceptsSnapshot() -> Bool {
+        let now = ContinuousClock.now
+        if (scanProgress?.files ?? 0) >= snapshotPolicy.minimumFiles, let last = lastSnapshotAdopted, now - last < snapshotPolicy.interval {
+            return false
+        }
+        lastSnapshotAdopted = now
+        return true
+    }
+
     /// Takes the final tree of a scan: caches it and starts the analyses.
     func finishScan(_ finished: FileTree, fresh: Bool) {
         isLiveSnapshot = false
@@ -148,14 +171,18 @@ extension Workspace {
         adopt(finished)
         scanPhase = .finished
         guard fresh else { return }
-        if environment.savesScanCache, case .path(let root)? = source { saveCache(finished, root: root) }
+        // With a resolver, the scan's private sizes are provisional, so the chain caches the tree once they are exact.
+        if environment.privateSizeResolver == nil { cacheIfWanted(finished) }
         startAnalysis()
     }
 
     /// Makes `new` the tree on screen. Selection and focus survive by path; analyses of the old tree are dropped.
+    ///
+    /// The Things, Spectrum and Field results stay on screen, marked stale, until the results for `new` land.
     func adopt(_ new: FileTree) {
         cancelAnalyses()
         resetAnalyses()
+        dropViewResultsOutside(count: new.count)
         tree = new
         focus = nearestNode(to: focusPath, in: new)
         refreshSelection()
@@ -191,10 +218,11 @@ extension Workspace {
         analysisToken?.cancel()
         guard let tree else { return }
         let rules: [ReclaimRule]
-        switch ReclaimEngine.rules {
+        switch (environment.reclaimRules ?? { ReclaimEngine.rules })() {
         case .success(let loaded): rules = loaded
         case .failure(let error):
             analysis = [.sharedBlocks: .idle, .reclaim: .cancelled, .ownership: .idle, .kinds: .idle, .duplicates: .idle]
+            reclaimRulesFailed = true
             post("Rules could not be loaded: \(error)")
             return
         }
@@ -202,15 +230,19 @@ extension Workspace {
         analysisToken = token
         let (home, catalog, reader, minimum) = (environment.homePath, environment.appCatalog, environment.reader, environment.kindRefinementMinimumSize)
         let extents = environment.extentSource
-        let needsSizing = extents != nil && !tree.meta.sharedBlocksCounted && !SharedBlockAttributor.candidates(in: tree).isEmpty
-        analysis = [.sharedBlocks: needsSizing ? .running(fraction: 0) : .idle, .reclaim: needsSizing ? .idle : .running(fraction: nil),
+        let resolver = tree.meta.sharedBlocksCounted ? nil : environment.privateSizeResolver
+        let mayNeedSizing = extents != nil && !tree.meta.sharedBlocksCounted
+        let refines = mayNeedSizing || resolver != nil
+        analysis = [.sharedBlocks: refines ? .running(fraction: 0) : .idle, .reclaim: refines ? .idle : .running(fraction: nil),
                     .ownership: .idle, .kinds: .idle, .duplicates: .idle]
         taskEpoch += 1
         analysisTask = Task { [weak self] in
             var tree = tree
-            if needsSizing, let extents {
-                guard let sized = await self?.countSharedBlocks(in: tree, extents: extents, token: token) else { self?.markCancelled(token); return }
-                tree = sized
+            if refines {
+                guard let refined = await self?.refineSizes(of: tree, resolver: resolver, extents: mayNeedSizing ? extents : nil, token: token) else {
+                    self?.markCancelled(token); return
+                }
+                tree = refined
                 self?.analysis[.reclaim] = .running(fraction: nil)
             }
             let first = await Task.detached(priority: .utility) { () -> (TreeLens, ReclaimReport?) in
@@ -246,30 +278,85 @@ extension Workspace {
         }
     }
 
+    /// Makes the sizes exact, then counts shared blocks once, and puts the finished tree on screen in one step.
+    ///
+    /// First the scan's provisional private sizes are replaced with measured ones (when `resolver` is set), then shared blocks are
+    /// counted once (when `extents` is set). Returns the tree now on screen, which is `tree` itself when nothing changed, or nil
+    /// when the stage was cancelled or `tree` is no longer the one on screen. Node ids never change, so ids held elsewhere stay valid.
+    private func refineSizes(of tree: FileTree, resolver: PrivateSizeResolution?, extents: (@Sendable (String) -> [PhysicalExtent]?)?,
+                             token: CancelToken) async -> FileTree? {
+        var working = tree
+        let resolveShare = extents == nil ? 1.0 : 0.5
+        if let resolver {
+            let gate = ProgressGate()
+            let resolved = await Task.detached(priority: .utility) {
+                resolver(tree, { token.isCancelled }, { [weak self] fraction in
+                    guard gate.accept(fraction) else { return }
+                    Task { @MainActor [weak self] in self?.advanceSharedBlocksProgress(to: fraction * resolveShare) }
+                })
+            }.value
+            guard !token.isCancelled, let resolved, self.tree === tree else { return nil }
+            working = resolved
+        }
+        var published = tree
+        if let extents {
+            let candidates = await Task.detached(priority: .utility) { SharedBlockAttributor.candidates(in: working) }.value
+            guard !token.isCancelled, self.tree === tree else { return nil }
+            if !candidates.isEmpty {
+                guard let sized = await countSharedBlocks(in: working, candidates: candidates, extents: extents, token: token,
+                                                          replacing: tree, startingAt: resolver == nil ? 0 : resolveShare) else { return nil }
+                return sized
+            }
+        }
+        if working !== tree {
+            guard publish(working, replacing: tree) else { return nil }
+            published = working
+        }
+        analysis[.sharedBlocks] = .idle
+        if resolver != nil { cacheIfWanted(published) }
+        return published
+    }
+
+    /// Raises the shared-blocks stage's fraction, never lowering it.
+    private func advanceSharedBlocksProgress(to fraction: Double) {
+        guard case .running(let last) = analysis[.sharedBlocks], fraction >= (last ?? 0) else { return }
+        analysis[.sharedBlocks] = .running(fraction: fraction)
+    }
+
+    /// Puts `new` on screen in place of `old` unless something else has replaced it. Returns whether it did.
+    private func publish(_ new: FileTree, replacing old: FileTree) -> Bool {
+        guard self.tree === old else { return false }
+        if sqlResult?.tree === old { sqlResult?.tree = new }
+        tree = new
+        focus = nearestNode(to: focusPath, in: new)
+        refreshSelection()
+        scheduleLens()
+        return true
+    }
+
+    /// Saves the scan cache for `tree` when the scan came from a path and caching is on.
+    private func cacheIfWanted(_ tree: FileTree) {
+        if environment.savesScanCache, case .path(let root)? = source { saveCache(tree, root: root) }
+    }
+
     /// Counts shared blocks once on a background task and, unless cancelled or stale, puts the resized tree on screen.
     ///
-    /// Returns the resized tree, or nil when the stage was cancelled. Node ids are unchanged, so ids held elsewhere (selection, SQL
-    /// results, reports) stay valid; the stages that follow start from the returned tree. The result is cached when the scan came from a path.
-    private func countSharedBlocks(in tree: FileTree, extents: @escaping @Sendable (String) -> [PhysicalExtent]?, token: CancelToken) async -> FileTree? {
+    /// `tree` is the tree to size and `onScreen` the one currently shown, which differs when private sizes were just resolved.
+    /// The reported fraction runs from `start` to 1. Returns the resized tree, or nil when the stage was cancelled.
+    /// The result is cached when the scan came from a path.
+    private func countSharedBlocks(in tree: FileTree, candidates: [NodeID], extents: @escaping @Sendable (String) -> [PhysicalExtent]?,
+                                   token: CancelToken, replacing onScreen: FileTree, startingAt start: Double) async -> FileTree? {
         let gate = ProgressGate()
         let sized = await Task.detached(priority: .utility) { () -> FileTree? in
-            guard let result = SharedBlockAttributor.attribute(tree: tree, extents: extents, progress: { fraction in
+            guard let result = SharedBlockAttributor.attribute(tree: tree, candidates: candidates, extents: extents, progress: { fraction in
                 guard gate.accept(fraction) else { return }
-                Task { @MainActor [weak self] in
-                    guard let self, case .running(let last) = self.analysis[.sharedBlocks], fraction >= (last ?? 0) else { return }
-                    self.analysis[.sharedBlocks] = .running(fraction: fraction)
-                }
+                Task { @MainActor [weak self] in self?.advanceSharedBlocksProgress(to: start + fraction * (1 - start)) }
             }, isCancelled: { token.isCancelled }) else { return nil }
             return tree.replacingSizes(result.attributed, unmapped: result.unmapped)
         }.value
-        guard !token.isCancelled, let sized, self.tree === tree else { return nil }
-        if sqlResult?.tree === tree { sqlResult?.tree = sized }
-        self.tree = sized
-        focus = nearestNode(to: focusPath, in: sized)
-        refreshSelection()
+        guard !token.isCancelled, let sized, publish(sized, replacing: onScreen) else { return nil }
         analysis[.sharedBlocks] = .done
-        scheduleLens()
-        if environment.savesScanCache, case .path(let root)? = source { saveCache(sized, root: root) }
+        cacheIfWanted(sized)
         return sized
     }
 
@@ -295,11 +382,12 @@ extension Workspace {
         duplicatesToken = token
         analysis[.duplicates] = .running(fraction: 0)
         let (reader, minimum) = (environment.reader, environment.duplicateMinimumSize)
+        let readers = DriveKind.readerCount(forPath: tree.path(tree.root))
         taskEpoch += 1
         duplicatesTask = Task { [weak self] in
             let gate = ProgressGate()
             let report = await Task.detached(priority: .utility) {
-                await DuplicateFinder.find(lens: lens, minimumSize: minimum, reader: reader, progress: { fraction in
+                await DuplicateFinder.find(lens: lens, minimumSize: minimum, reader: reader, readers: readers, progress: { fraction in
                     guard gate.accept(fraction) else { return }
                     Task { @MainActor in
                         // Hops can land out of order; never move the bar backwards.

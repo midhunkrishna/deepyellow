@@ -66,11 +66,23 @@ public struct TileColoring {
     public static func approximateDominantKinds(_ tree: FileTree) -> [UInt8] {
         var result = tree.columns.kind
         let columns = tree.columns
-        for index in stride(from: tree.count - 1, through: 0, by: -1) where columns.childCount[index] > 0 {
-            let first = Int(columns.firstChild[index])
-            var largest = first
-            for child in first..<(first + Int(columns.childCount[index])) where columns.allocated[child] > columns.allocated[largest] { largest = child }
-            result[index] = result[largest]
+        columns.childCount.withUnsafeBufferPointer { childCount in
+            columns.firstChild.withUnsafeBufferPointer { firstChild in
+                columns.allocated.withUnsafeBufferPointer { allocated in
+                    result.withUnsafeMutableBufferPointer { kinds in
+                        for index in stride(from: tree.count - 1, through: 0, by: -1) where childCount[index] > 0 {
+                            let first = Int(firstChild[index])
+                            var largest = first
+                            var best = allocated[first]
+                            for child in (first + 1)..<(first + Int(childCount[index])) where allocated[child] > best {
+                                largest = child
+                                best = allocated[child]
+                            }
+                            kinds[index] = kinds[largest]
+                        }
+                    }
+                }
+            }
         }
         return result
     }

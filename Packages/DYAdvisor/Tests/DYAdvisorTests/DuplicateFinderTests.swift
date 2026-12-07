@@ -1,4 +1,6 @@
+import CryptoKit
 import DYCore
+import Foundation
 import XCTest
 @testable import DYAdvisor
 
@@ -118,6 +120,139 @@ final class DuplicateFinderTests: XCTestCase {
         let report = await run(tree, reader, isCancelled: { true })
         XCTAssertTrue(report.sets.isEmpty)
         XCTAssertTrue(reader.reads.isEmpty)
+    }
+
+    // MARK: concurrent readers and sample coverage
+
+    /// A reader over real files that opens a handle per call, as the app's reader does.
+    private struct DiskReader: FileReading {
+        func read(path: String, offset: UInt64, length: Int) throws -> Data {
+            guard let handle = FileHandle(forReadingAtPath: path) else { throw CocoaError(.fileReadNoSuchFile) }
+            defer { try? handle.close() }
+            try handle.seek(toOffset: offset)
+            return try handle.read(upToCount: length) ?? Data()
+        }
+    }
+
+    private func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+
+    /// Pseudo-random content of `count` bytes from `seed`.
+    private func noise(_ count: Int, seed: UInt64) -> Data {
+        var state = seed &* 6364136223846793005 &+ 1442695040888963407
+        return Data((0..<count).map { _ in state = state &* 6364136223846793005 &+ 1442695040888963407; return UInt8(truncatingIfNeeded: state >> 33) })
+    }
+
+    func testSamplesCoverEverySizeUpToTwiceTheSampleAndSkipTheSecondRead() async {
+        let s = DuplicateFinder.sample
+        for size in [1, s - 1, s, s + 1, 2 * s - 1, 2 * s] {
+            let base = noise(size, seed: UInt64(size))
+            var contents: [String: Data] = ["/a": base, "/b": base]
+            // Flip every byte position that a sample boundary could hide: first, last, around each boundary.
+            for (n, position) in Set([0, size - 1, size / 2, max(s - 1, 0), min(s, size - 1), max(size - s - 1, 0), max(size - s, 0)].map { min($0, size - 1) }).sorted().enumerated() {
+                var changed = base
+                changed[position] ^= 0xff
+                contents["/c\(n)"] = changed
+            }
+            let tree = makeTree(contents.keys.sorted().map { file($0, UInt64(size)) })
+            let reader = FakeReader(contents)
+            let report = await run(tree, reader)
+            XCTAssertEqual(report.sets.count, 1, "size \(size)")
+            XCTAssertEqual(report.sets.first?.id, sha(base), "size \(size)")
+            XCTAssertEqual(report.sets.first?.nodes.count, 2, "size \(size)")
+            XCTAssertTrue(reader.opens.isEmpty, "size \(size) needs no full read")
+        }
+        // One byte past twice the sample is not covered, so it keeps the full read.
+        let size = 2 * s + 1
+        let base = noise(size, seed: 9)
+        let reader = FakeReader(["/a": base, "/b": base])
+        let report = await run(makeTree([file("/a", UInt64(size)), file("/b", UInt64(size))]), reader)
+        XCTAssertEqual(report.sets.first?.id, sha(base))
+        XCTAssertEqual(reader.opens["/a"], 1)
+        // A middle byte beyond both samples is still caught.
+        var other = base
+        other[size / 2] ^= 1
+        let miss = await run(makeTree([file("/a", UInt64(size)), file("/b", UInt64(size))]), FakeReader(["/a": base, "/b": other]))
+        XCTAssertTrue(miss.sets.isEmpty)
+    }
+
+    func testShortReadsFallBackToTheFullRead() async {
+        let tree = makeTree([file("/a", 100), file("/b", 100)])
+        let report = await run(tree, FakeReader(["/a": bytes("x", count: 60), "/b": bytes("x", count: 60)]))
+        XCTAssertTrue(report.sets.isEmpty, "files shorter than scanned are not reported")
+    }
+
+    private func mixedFixture(files: Int) throws -> (URL, [String: Data]) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dy-dup-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let sizes = [10, 2_000, 70_000, 130_000, 140_000, 400_000]
+        var contents: [String: Data] = [:]
+        for index in 0..<files {
+            let size = sizes[index % sizes.count]
+            // Every third file repeats an earlier body, so each size has duplicates and near-duplicates.
+            let seed = UInt64(index % 3 == 0 ? index % 7 : index)
+            var data = noise(size, seed: seed &+ UInt64(size))
+            if index % 5 == 0 { data[size / 2] ^= 1 }
+            let path = dir.appendingPathComponent("f\(index)").path
+            try data.write(to: URL(fileURLWithPath: path))
+            contents[path] = data
+        }
+        return (dir, contents)
+    }
+
+    func testResultsDoNotDependOnReaderCountOnRealFiles() async throws {
+        let (dir, contents) = try mixedFixture(files: 300)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tree = makeTree(contents.keys.sorted().map { file($0, UInt64(contents[$0]!.count)) })
+        var outcomes: [[String]] = []
+        for readers in [1, 4, 8] {
+            let report = await DuplicateFinder.find(lens: TreeLens(tree: tree), minimumSize: 1, reader: DiskReader(), readers: readers,
+                                                    progress: { _ in }, isCancelled: { false })
+            outcomes.append(report.sets.map { "\($0.id) \($0.size) \($0.nodes.map(\.self))" } + ["\(report.bytesHashed)"])
+        }
+        XCTAssertGreaterThan(outcomes[0].count, 1)
+        XCTAssertEqual(outcomes[0], outcomes[1])
+        XCTAssertEqual(outcomes[0], outcomes[2])
+    }
+
+    func testResultsDoNotDependOnReaderCountWithFakeReader() async {
+        var contents: [String: Data] = [:]
+        for index in 0..<60 { contents["/f\(index)"] = noise(150_000 + (index % 2), seed: UInt64(index % 5)) }
+        let tree = makeTree(contents.keys.sorted().map { file($0, UInt64(contents[$0]!.count)) })
+        var outcomes: [[String]] = []
+        for readers in [1, 4, 8] {
+            let report = await DuplicateFinder.find(lens: TreeLens(tree: tree), minimumSize: 1, reader: FakeReader(contents), readers: readers,
+                                                    progress: { _ in }, isCancelled: { false })
+            outcomes.append(report.sets.map { "\($0.id) \($0.nodes.map(\.self))" } + ["\(report.bytesHashed)"])
+        }
+        XCTAssertEqual(outcomes[0], outcomes[1])
+        XCTAssertEqual(outcomes[0], outcomes[2])
+    }
+
+    func testCancellationStopsConcurrentReaders() async {
+        var contents: [String: Data] = [:]
+        for index in 0..<200 { contents["/f\(index)"] = noise(1_000, seed: 1) }
+        let tree = makeTree(contents.keys.sorted().map { file($0, 1_000) })
+        let reader = FakeReader(contents)
+        let counter = NSLock()
+        nonisolated(unsafe) var calls = 0
+        reader.onRead = { counter.withLock { calls += 1 } }
+        let report = await DuplicateFinder.find(lens: TreeLens(tree: tree), minimumSize: 1, reader: reader, readers: 8,
+                                                progress: { _ in }, isCancelled: { counter.withLock { calls } >= 10 })
+        XCTAssertTrue(report.sets.isEmpty)
+        XCTAssertLessThan(counter.withLock { calls }, 10 + 8 * 2 + 2)
+    }
+
+    /// Prints files per second for 2,000 mixed files with 1 and 8 readers (OS cache warm; informational).
+    func testThroughputOnTwoThousandFiles() async throws {
+        let (dir, contents) = try mixedFixture(files: 2_000)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let tree = makeTree(contents.keys.sorted().map { file($0, UInt64(contents[$0]!.count)) })
+        for readers in [1, 8, 1, 8] {
+            let start = Date()
+            _ = await DuplicateFinder.find(lens: TreeLens(tree: tree), minimumSize: 1, reader: DiskReader(), readers: readers,
+                                           progress: { _ in }, isCancelled: { false })
+            print("dup-throughput readers=\(readers) files/s=\(Int(2_000 / Date().timeIntervalSince(start)))")
+        }
     }
 }
 

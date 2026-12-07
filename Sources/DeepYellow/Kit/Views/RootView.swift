@@ -308,8 +308,11 @@ struct LensHost: View {
     var body: some View {
         Group {
             if workspace.lens == nil {
-                Text(workspace.scanPhase == .idle ? "Nothing to show yet." : "Reading the first folders…")
-                    .font(.system(size: 13)).foregroundStyle(Theme.textMuted).frame(maxWidth: .infinity, maxHeight: .infinity)
+                if workspace.scanPhase == .idle {
+                    LensPlaceholder(message: "Nothing to show yet.")
+                } else {
+                    DelayedPlaceholder(message: LensZeroState.waitingText(.scanning, kind: workspace.lensKind))
+                }
             } else {
                 switch workspace.lensKind {
                 case .map, .rings, .field: CanvasLens(shell: shell, kind: workspace.lensKind).id(workspace.lensKind)
@@ -339,8 +342,9 @@ struct CanvasLens: View {
                 DiskCanvasView(canvas: canvas, lens: lens, style: workspace.nodeStyle, metric: workspace.metric,
                                selection: Set(workspace.selectedNodes), focus: workspace.focus, events: shell.canvasEvents(),
                                styleRevision: workspace.decisionVersion * 4 + (workspace.reclaimReport != nil ? 1 : 0) + (workspace.kindRefinement != nil ? 2 : 0))
-                    .onChange(of: workspace.field?.nodes.count) { shell.syncField() }
+                    .onChange(of: FieldIdentity(workspace.field)) { shell.syncField() }
                     .onAppear { shell.syncField() }
+                    .overlay { CanvasZeroOverlay(workspace: workspace, kind: kind) }
             }
         }
     }

@@ -28,8 +28,10 @@ public enum ReclaimEngine {
     /// rule. Returns nil if `isCancelled` becomes true.
     public static func analyze(lens: TreeLens, home: String, rules: [ReclaimRule], isCancelled: () -> Bool) -> ReclaimReport? {
         let tree = lens.tree
-        guard let own = ownMatches(lens: lens, home: home, rules: rules, isCancelled: isCancelled) else { return nil }
-        guard let resolved = resolve(tree: tree, rules: rules, own: own, isCancelled: isCancelled) else { return nil }
+        let compiled = compilePatterns(rules: rules, home: home)
+        guard let own = ownMatches(lens: lens, compiled: compiled, rules: rules, isCancelled: isCancelled) else { return nil }
+        let leaves = floatingLeaves(compiled: compiled, ruleCount: rules.count)
+        guard let resolved = resolve(tree: tree, rules: rules, leaves: leaves, own: own, isCancelled: isCancelled) else { return nil }
         let families = buildFamilies(lens: lens, rules: rules, resolved: resolved)
         return ReclaimReport(families: families, nodeTier: resolved.tier, nodeRule: resolved.rule, rules: rules)
     }
@@ -43,37 +45,45 @@ public enum ReclaimEngine {
         }
     }
 
+    /// For each rule, the lowercased last segment of its floating pattern, or "" when it has none.
+    private static func floatingLeaves(compiled: [(Int, CompiledPattern)], ruleCount: Int) -> [String] {
+        var leaves = [String](repeating: "", count: ruleCount)
+        for (index, pattern) in compiled where pattern.floating { leaves[index] = pattern.leaf }
+        return leaves
+    }
+
     /// For each node, the index of the most specific rule matching that node itself, or -1.
-    private static func ownMatches(lens: TreeLens, home: String, rules: [ReclaimRule], isCancelled: () -> Bool) -> [Int32]? {
+    private static func ownMatches(lens: TreeLens, compiled: [(Int, CompiledPattern)], rules: [ReclaimRule],
+                                   isCancelled: () -> Bool) -> [Int32]? {
         let tree = lens.tree
         var best = [Int32](repeating: -1, count: tree.count)
         var bestScore = [Int](repeating: -1, count: tree.count)
-        let compiled = compilePatterns(rules: rules, home: home)
 
-        func offer(_ ruleIndex: Int, to node: NodeID, _ pattern: CompiledPattern) {
-            let slot = Int(node)
-            let score = pattern.specificity
-            let current = Int(best[slot])
-            let wins = score > bestScore[slot]
-                || (score == bestScore[slot] && current >= 0 && rules[ruleIndex].tier.rawValue > rules[current].tier.rawValue)
-            if wins { best[slot] = Int32(ruleIndex); bestScore[slot] = score }
+        func offer(_ ruleIndex: Int, to node: Int, score: Int) {
+            let current = Int(best[node])
+            let wins = score > bestScore[node]
+                || (score == bestScore[node] && current >= 0 && rules[ruleIndex].tier.rawValue > rules[current].tier.rawValue)
+            if wins { best[node] = Int32(ruleIndex); bestScore[node] = score }
         }
 
         for (index, pattern) in compiled where !pattern.floating {
             if isCancelled() { return nil }
-            for node in PatternMatcher.anchoredMatches(pattern, lens: lens) { offer(index, to: node, pattern) }
+            for node in PatternMatcher.anchoredMatches(pattern, lens: lens) { offer(index, to: Int(node), score: pattern.specificity) }
         }
-        let floating = compiled.filter { $0.1.floating }
-        guard !floating.isEmpty else { return best }
-        for node in 1..<max(tree.count, 1) {
-            if node & 4095 == 0, isCancelled() { return nil }
-            guard lens.included[node] else { continue }
-            let id = NodeID(node)
-            for (index, pattern) in floating where PatternMatcher.floatingMatches(pattern, node: id, tree: tree) {
-                offer(index, to: id, pattern)
+        let matcher = FloatingMatcher(compiled: compiled)
+        guard !matcher.isEmpty else { return best }
+        let included = lens.included
+        let cancelled: Bool = NameColumns.with(tree) { columns in
+            for node in 1..<max(tree.count, 1) {
+                if node & 4095 == 0, isCancelled() { return true }
+                guard included[node] else { continue }
+                matcher.forEachMatch(node: node, columns: columns, tree: tree) { position in
+                    offer(matcher.ruleIndex(at: position), to: node, score: matcher.specificity(at: position))
+                }
             }
+            return false
         }
-        return best
+        return cancelled ? nil : best
     }
 
     /// Per-node effective tier and rule after inheritance, `never` ancestors and protected nodes are applied.
@@ -85,12 +95,11 @@ public enum ReclaimEngine {
     }
 
     /// Walks parents before children, applying the precedence rules.
-    private static func resolve(tree: FileTree, rules: [ReclaimRule], own: [Int32], isCancelled: () -> Bool) -> Resolved? {
+    private static func resolve(tree: FileTree, rules: [ReclaimRule], leaves: [String], own: [Int32],
+                                isCancelled: () -> Bool) -> Resolved? {
         var result = Resolved(tier: [UInt8](repeating: 0, count: tree.count),
                               rule: [Int32](repeating: -1, count: tree.count),
                               isRoot: [Bool](repeating: false, count: tree.count))
-        var leaves = [String](repeating: "", count: rules.count)
-        for (index, pattern) in compilePatterns(rules: rules, home: "/") where pattern.floating { leaves[index] = pattern.leaf }
         for index in 0..<tree.count {
             if index & 4095 == 0, isCancelled() { return nil }
             let parent = index == 0 ? -1 : Int(tree.parent(NodeID(index)))

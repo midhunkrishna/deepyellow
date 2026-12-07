@@ -11,6 +11,28 @@ import XCTest
 @testable import DeepYellowKit
 
 final class ShellTests: XCTestCase {
+    /// `--demo-files N` implies `--demo`, uses the fake Trash, and ignores a bad count.
+    func testLaunchOptionsDemoFiles() {
+        let options = LaunchOptions.parse(["--demo-files", "250000"])
+        XCTAssertEqual(options.demoFiles, 250_000)
+        XCTAssertTrue(options.isDemo)
+        XCTAssertEqual(Composition.moverKind(for: options), .demo)
+        XCTAssertNil(LaunchOptions.parse(["--demo"]).demoFiles)
+        XCTAssertNil(LaunchOptions.parse(["--demo-files", "abc"]).demoFiles)
+        XCTAssertNil(LaunchOptions.parse(["--demo-files", "0"]).demoFiles)
+        XCTAssertFalse(LaunchOptions.parse(["--demo-files", "abc"]).isDemo)
+    }
+
+    /// The composed environment for `--demo-files` serves a tree with that many files.
+    func testLaunchOptionsDemoFilesEnvironmentServesLargeTree() async throws {
+        let options = LaunchOptions.parse(["--demo-files", "1500"])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dy-launch-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tree = try XCTUnwrap(Composition.environment(for: options, demoDirectory: directory).sampleDisk?())
+        let files = (0..<tree.count).filter { !tree.flags(NodeID($0)).contains(.directory) }.count
+        XCTAssertEqual(files, 1_500)
+    }
+
     func testLaunchOptionsParse() {
         let options = LaunchOptions.parse(["--demo", "--shot", "app-map", "--out", "/tmp/x.png", "-psn_0_1", "/a/b"])
         XCTAssertTrue(options.demo)
