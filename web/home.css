@@ -1,6 +1,6 @@
 /* DeepYellow landing page. System fonts only, no external requests. The docs and features pages use style.css. */
 *{box-sizing:border-box}
-body{margin:0;background:#ECECEA;color:#1A1A18;font-family:Inter,-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;font-size:18px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+body{margin:0;background:#ECECEA;color:#1A1A18;font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;font-size:18px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
 a{color:#1A1A18}a:hover{color:#5F5F5A}
 a:focus-visible{outline:2px solid #1A1A18;outline-offset:2px}
 ::selection{background:#FFB800;color:#1A1A18}
